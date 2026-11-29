@@ -1,8 +1,7 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { useToast } from "@/context/ToastContext";
 import { authFetch, AuthFetchError } from "@/lib/api/authFetch";
 import type { ProfileUpdatePayload, UserProfile } from "@/types/profile";
 
@@ -10,8 +9,47 @@ interface ProfileContextValue {
   profile: UserProfile | null;
   /** True while auth is resolving OR the profile fetch is in flight. */
   loading: boolean;
+  error: ProfileLoadError | null;
   refetch: () => Promise<void>;
   updateProfile: (payload: ProfileUpdatePayload) => Promise<UserProfile>;
+}
+
+export interface ProfileLoadError {
+  kind: "auth" | "network" | "database" | "not-found" | "server";
+  message: string;
+}
+
+class ProfileRequestError extends Error {
+  constructor(message: string, readonly status?: number, readonly code?: string) {
+    super(message);
+    this.name = "ProfileRequestError";
+  }
+}
+
+function profileLoadError(error: unknown): ProfileLoadError {
+  if (error instanceof AuthFetchError) {
+    if (error.status === 401 || /signed in|sign in again|refresh your session/i.test(error.message)) {
+      return { kind: "auth", message: "Your sign-in has expired. Sign in again, then retry your profile." };
+    }
+    if (/couldn't reach|check your connection/i.test(error.message)) {
+      return { kind: "network", message: "Companion is offline or unreachable. Check your connection and retry." };
+    }
+  }
+
+  if (error instanceof ProfileRequestError) {
+    if (error.code === "DB_CONNECTION_ERROR" || error.code === "DB_NOT_CONFIGURED") {
+      return { kind: "database", message: error.message };
+    }
+    if (error.code === "PROFILE_NOT_FOUND") {
+      return { kind: "not-found", message: "No profile is linked to this signed-in account yet. Retry to reconnect it." };
+    }
+    if (error.status === 401) {
+      return { kind: "auth", message: "Your sign-in has expired. Sign in again, then retry your profile." };
+    }
+    return { kind: "server", message: error.message || "The profile service returned an error. Retry shortly." };
+  }
+
+  return { kind: "server", message: "The profile could not be loaded. Retry, and try again shortly if it persists." };
 }
 
 const ProfileContext = createContext<ProfileContextValue | undefined>(undefined);
@@ -23,38 +61,88 @@ const ProfileContext = createContext<ProfileContextValue | undefined>(undefined)
  */
 export function ProfileProvider({ children }: { children: ReactNode }) {
   const { firebaseUser, loading: authLoading } = useAuth();
-  const { showToast } = useToast();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [fetching, setFetching] = useState(false);
+  const [error, setError] = useState<ProfileLoadError | null>(null);
+  const requestSequence = useRef(0);
 
   const fetchProfile = useCallback(async () => {
     if (!firebaseUser) {
       setProfile(null);
+      setError({ kind: "auth", message: "Sign in to load your profile." });
+      setFetching(false);
       return;
     }
+
+    const requestId = ++requestSequence.current;
     setFetching(true);
+    setError(null);
     try {
-      const res = await authFetch("/api/user/profile", { method: "GET" });
-      const json = await res.json();
+      let res = await authFetch("/api/user/profile", { method: "GET" });
+      let json = await res.json().catch(() => null);
+
+      // AuthContext syncs this Firebase UID on sign-in. A first profile load
+      // can race that request; use the existing idempotent sync route once,
+      // then retry the UID-scoped profile read. Its unique UID index prevents
+      // duplicate user documents and $setOnInsert preserves existing fields.
+      if (res.status === 404 && json?.error?.code === "PROFILE_NOT_FOUND") {
+        const sync = await authFetch("/api/auth/sync", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        if (!sync.ok) {
+          const syncJson = await sync.json().catch(() => null);
+          throw new ProfileRequestError(
+            syncJson?.error?.message ?? "Companion could not reconnect your account profile.",
+            sync.status,
+            syncJson?.error?.code
+          );
+        }
+        res = await authFetch("/api/user/profile", { method: "GET" });
+        json = await res.json().catch(() => null);
+      }
+
       if (!res.ok) {
-        throw new Error(json?.error?.message ?? "Could not load your profile.");
+        throw new ProfileRequestError(
+          json?.error?.message ?? "The profile service returned an error. Retry shortly.",
+          res.status,
+          json?.error?.code
+        );
       }
-      setProfile(json.data ?? null);
+      if (!json?.data) {
+        throw new ProfileRequestError(
+          "No profile is linked to this signed-in account yet. Retry to reconnect it.",
+          404,
+          "PROFILE_NOT_FOUND"
+        );
+      }
+      if (requestId === requestSequence.current) {
+        setProfile(json.data as UserProfile);
+        setError(null);
+      }
     } catch (err) {
-      if (!(err instanceof AuthFetchError)) {
-        showToast("Companion couldn't reach your profile just now.", "danger");
+      if (requestId === requestSequence.current) {
+        const loadError = profileLoadError(err);
+        setError(loadError);
+        console.error("[Companion Profile] Profile load failed.", loadError.kind, err);
       }
-      setProfile(null);
     } finally {
-      setFetching(false);
+      if (requestId === requestSequence.current) setFetching(false);
     }
-  }, [firebaseUser, showToast]);
+  }, [firebaseUser]);
 
   useEffect(() => {
     if (authLoading) return;
-    fetchProfile();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser, authLoading]);
+    if (!firebaseUser) {
+      requestSequence.current += 1;
+      setProfile(null);
+      setError(null);
+      setFetching(false);
+      return;
+    }
+    setProfile((current) => current?.firebaseUid === firebaseUser.uid ? current : null);
+    void fetchProfile();
+  }, [firebaseUser, authLoading, fetchProfile]);
 
   const updateProfile = useCallback(async (payload: ProfileUpdatePayload): Promise<UserProfile> => {
     const res = await authFetch("/api/user/profile", {
@@ -63,15 +151,21 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     });
     const json = await res.json();
     if (!res.ok) {
-      throw new Error(json?.error?.message ?? "Could not save that.");
+      throw new ProfileRequestError(
+        json?.error?.message ?? "The profile could not be saved. Retry shortly.",
+        res.status,
+        json?.error?.code
+      );
     }
+    if (!json?.data) throw new ProfileRequestError("The profile service returned no saved profile.", 500);
     setProfile(json.data);
+    setError(null);
     return json.data as UserProfile;
   }, []);
 
   return (
     <ProfileContext.Provider
-      value={{ profile, loading: authLoading || fetching, refetch: fetchProfile, updateProfile }}
+      value={{ profile, loading: authLoading || fetching, error, refetch: fetchProfile, updateProfile }}
     >
       {children}
     </ProfileContext.Provider>

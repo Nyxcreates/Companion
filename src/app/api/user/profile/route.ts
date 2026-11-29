@@ -33,13 +33,19 @@ function handleRouteError(error: unknown, routeLabel: string) {
   );
 }
 
-/** Returns the authenticated user's own profile, or null if no MongoDB document exists yet. */
+/** Returns only the MongoDB profile owned by the verified Firebase UID. */
 export async function GET(request: NextRequest) {
   try {
     const user = await requireAuthenticatedUser(request);
     await connectToDatabase();
     const doc = await UserModel.findOne({ firebaseUid: user.uid });
-    return NextResponse.json({ data: doc ? toUserProfile(doc) : null });
+    if (!doc) {
+      return NextResponse.json(
+        { error: { message: "No profile is linked to this signed-in account.", code: "PROFILE_NOT_FOUND" } },
+        { status: 404 }
+      );
+    }
+    return NextResponse.json({ data: toUserProfile(doc) });
   } catch (error) {
     return handleRouteError(error, "GET /api/user/profile");
   }
