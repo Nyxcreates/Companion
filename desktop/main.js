@@ -43,6 +43,9 @@ const { FloatingManager } = require("./floating");
 const { FullscreenDetector } = require("./fullscreen");
 const { LocalSessionMonitor } = require("./sessionMonitor");
 
+// Keep the development and installed builds on the same single-instance identity.
+app.setName("Companion");
+
 // ── Configuration ────────────────────────────────────────────────────────────
 
 /** The URL to load in the main window. Defaults to production, with automatic local fallback if unreachable/404. */
@@ -91,7 +94,7 @@ if (!gotLock) {
 
 // Match electron-builder appId so Windows 10/11 toast notifications & shortcuts work properly
 if (process.platform === "win32" && typeof app.setAppUserModelId === "function") {
-  app.setAppUserModelId("com.companion.nikki");
+  app.setAppUserModelId("com.companion.desktop");
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -116,10 +119,7 @@ let localSessionMonitor = null;
 
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
 let isQuitting = false;
-
-/** Whether the app was launched silently at Windows startup. */
-const isStartupLaunch =
-  process.argv.includes("--startup") || process.argv.includes("--hidden");
+let focusNikkiAfterStartup = false;
 
 /** Whether Nikki overlay is currently shown in the renderer. */
 let nikkiVisible = true;
@@ -138,6 +138,7 @@ function createMainWindow() {
     icon = undefined;
   }
 
+  const companionSession = session.fromPartition("persist:companion");
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 750,
@@ -153,6 +154,7 @@ function createMainWindow() {
       // ── Task 3: Share Firebase session with the floating window so the user
       //   only needs to sign in once. Both windows use persist:companion.
       partition: "persist:companion",
+      session: companionSession,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -181,9 +183,9 @@ function createMainWindow() {
     }, 10_000);
   });
 
-  // Show once the page is ready (unless launched silently on Windows startup).
+  // Show a main window only after an explicit request from the tray or Nikki.
   mainWindow.once("ready-to-show", () => {
-    if (!isStartupLaunch) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
     }
@@ -226,7 +228,6 @@ app.whenReady().then(async () => {
   }
 
   COMPANION_URL = await resolveCompanionUrl();
-  createMainWindow();
 
   // Set up floating Nikki overlay (Part 5C)
   fullscreenDetector = new FullscreenDetector();
@@ -240,6 +241,10 @@ app.whenReady().then(async () => {
   nikkiVisible = floatingManager.visible;
   nikkiPaused = floatingManager.paused;
   floatingManager.create();
+  if (focusNikkiAfterStartup) {
+    focusNikkiAfterStartup = false;
+    bringNikkiToFront();
+  }
 
   // Set up system tray
   trayManager = new TrayManager({
@@ -262,7 +267,7 @@ app.whenReady().then(async () => {
   });
 
   // Set up session watcher for auth/online status
-  sessionWatcher = new SessionWatcher(mainWindow);
+  sessionWatcher = new SessionWatcher(null);
 
   // Set up opt-in local powerMonitor long-session tracker (OFF by default)
   localSessionMonitor = new LocalSessionMonitor({
@@ -302,22 +307,15 @@ app.whenReady().then(async () => {
   }
 });
 
-// When the second instance tries to launch, focus the existing window (unless --startup).
-app.on("second-instance", (_event, argv) => {
-  if (Array.isArray(argv) && (argv.includes("--startup") || argv.includes("--hidden"))) {
-    bringNikkiToFront();
-    return;
-  }
-  showWindow();
+// Every second launch focuses Nikki without opening a main Companion window.
+app.on("second-instance", () => {
+  if (floatingManager) bringNikkiToFront();
+  else focusNikkiAfterStartup = true;
 });
 
-// macOS: re-create window when dock icon clicked (not typical for Windows).
+// Bring Nikki forward when the OS activates an already-running app.
 app.on("activate", () => {
-  if (!mainWindow) {
-    createMainWindow();
-  } else {
-    showWindow();
-  }
+  bringNikkiToFront();
 });
 
 // ── Windows shutdown / logoff ────────────────────────────────────────────────
@@ -482,6 +480,7 @@ function setAutoLaunchEnabled(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
+      openAsHidden: true,
       path: app.getPath("exe"),
       args: getLoginItemArgs(),
     });

@@ -7,15 +7,23 @@ Electron desktop wrapper for **Floating Nikki** on Windows.
 - Windows 10 / 11
 - Node.js 18+ and npm
 
-## Run on Windows
+## Build and install on Windows
 
-From the `desktop` folder (`Companion_App/desktop`):
+From the repository root, run these commands in PowerShell:
 
 ```powershell
 cd desktop
 npm install
-npm start
+npm run dist
 ```
+
+Run the generated `Companion-Setup-1.0.0.exe` installer from `desktop/dist` (the version in the filename follows `package.json`). The installer creates desktop and Start menu shortcuts and launches Companion when setup finishes. Companion then starts as a floating Nikki window and stays in the system tray when its windows are closed.
+
+To uninstall, open **Windows Settings → Apps → Installed apps**, choose **Companion**, then select **Uninstall**. To stop Companion launching when you sign in to Windows, right-click its tray icon and turn off **Launch at login**. The app remembers that choice.
+
+## Run from source
+
+From the `desktop` folder, `npm start` still launches the development app. To load a local web app, start the web app separately and set `COMPANION_URL=http://localhost:3000` (the `npm run dev` script does this).
 
 ### Custom Backend URL
 

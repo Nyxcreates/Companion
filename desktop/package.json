@@ -10,11 +10,11 @@
     "dev": "cross-env ELECTRON_RUN_AS_NODE= COMPANION_URL=http://localhost:3000 electron .",
     "test": "node test-desktop.mjs",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win nsis"
+    "dist": "electron-builder --win"
   },
   "build": {
-    "appId": "com.companion.nikki",
-    "productName": "Nikki",
+    "appId": "com.companion.desktop",
+    "productName": "Companion",
     "asar": false,
     "electronDist": "node_modules/electron/dist",
     "directories": {
@@ -28,6 +28,7 @@
       "fullscreen.js",
       "session.js",
       "sessionMonitor.js",
+      "build/**/*",
       "icons/**/*",
       "package.json"
     ],
@@ -41,16 +42,15 @@
         }
       ],
       "signAndEditExecutable": false,
-      "icon": "icons/icon-256.png",
-      "artifactName": "Nikki-Setup-${version}.${ext}"
+      "icon": "build/icon.ico",
+      "artifactName": "Companion-Setup-${version}.${ext}"
     },
     "nsis": {
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Nikki",
+      "shortcutName": "Companion",
       "runAfterFinish": true
     }
   },
