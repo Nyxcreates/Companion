@@ -85,6 +85,11 @@ contextBridge.exposeInMainWorld("companionDesktop", {
   setFloatingIgnoreMouse: (ignore) => {
     ipcRenderer.send("companion:floating-ignore-mouse", Boolean(ignore));
   },
+  onNotificationWarning: (callback) => {
+    const handler = (_event, message) => callback(String(message || "Windows notification could not be shown."));
+    ipcRenderer.on("companion:notification-warning", handler);
+    return () => ipcRenderer.removeListener("companion:notification-warning", handler);
+  },
 
   /**
    * Move the floating Nikki window by (dx, dy) pixels.
@@ -125,7 +130,7 @@ contextBridge.exposeInMainWorld("companionDesktop", {
             nudgeId: typeof payload?.nudgeId === "string" ? payload.nudgeId : null,
             focusOnly: Boolean(payload?.focusOnly),
           };
-    ipcRenderer.send("companion:open-conversation", normalized);
+    return ipcRenderer.invoke("companion:open-conversation", normalized);
   },
 
   /**

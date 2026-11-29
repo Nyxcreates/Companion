@@ -843,7 +843,11 @@ export function NotificationSettingsSection() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {browserPermissionStatus === "unsupported" ? (
+              {isDesktop ? (
+                <span className="max-w-xs text-xs text-ink-muted">
+                  Electron does not support browser Push API testing. Use the tray menu → Send test notification for Windows notifications.
+                </span>
+              ) : browserPermissionStatus === "unsupported" ? (
                 <span className="text-xs text-ink-muted italic">Unsupported in this browser</span>
               ) : !isPushSubscribed ? (
                 <Button

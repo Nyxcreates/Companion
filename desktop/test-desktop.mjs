@@ -530,7 +530,7 @@ test("FloatingManager creates transparent always-on-top window", () => {
   assert(win.opts.frame === false, "Window must be frameless");
   assert(win.opts.alwaysOnTop === true, "Window must be alwaysOnTop");
   assert(win.opts.skipTaskbar === true, "Window must skip taskbar");
-  assert(win._ignoreMouse === true, "Window must default to click-through");
+  assert(win._ignoreMouse === false, "Window must keep native pointer input enabled");
   fm.destroy();
 });
 
@@ -647,6 +647,34 @@ test("main process polls pending notifications through the shared Electron sessi
   assert(source.includes("60_000"));
   assert(source.includes('"companion:auth-token"'));
   assert(source.includes('"Done"') && source.includes('"Snooze 15 min"') && source.includes('"Open"'));
+});
+
+test("Floating avatar wires manual dragging and keeps click-through disabled", () => {
+  const floating = require("fs").readFileSync(join(__dirname, "floating.js"), "utf8");
+  const page = require("fs").readFileSync(join(__dirname, "..", "src", "app", "desktop", "floating", "page.tsx"), "utf8");
+  assert(floating.includes("setIgnoreMouseEvents(false)"), "Floating window must receive pointer input");
+  assert(page.includes("onPointerDown={handlePointerDown}"), "Avatar must start manual drag");
+  assert(page.includes("onPointerMove={handlePointerMove}"), "Avatar must move the window");
+  assert(page.includes("moveFloatingWindow(dx, dy)"), "Manual drag must use the preload IPC bridge");
+});
+
+test("Talk to Nikki uses acknowledged IPC and desktop Settings explains native test route", () => {
+  const preload = require("fs").readFileSync(join(__dirname, "preload.js"), "utf8");
+  const page = require("fs").readFileSync(join(__dirname, "..", "src", "app", "desktop", "floating", "page.tsx"), "utf8");
+  const settings = require("fs").readFileSync(join(__dirname, "..", "src", "components", "settings", "NotificationSettingsSection.tsx"), "utf8");
+  assert(preload.includes('ipcRenderer.invoke("companion:open-conversation"'), "Talk bridge should await main process");
+  assert(page.includes("await window.companionDesktop.openMainConversation"), "Talk handler should await bridge result");
+  assert(page.includes("setActionError(error instanceof Error"), "Talk errors should be visible in the bubble");
+  assert(settings.includes("Electron does not support browser Push API testing"), "Electron settings must explain browser push test limitation");
+});
+
+test("Tray menu exposes Open log file", () => {
+  const tm = new TrayManager({
+    onOpen: () => {}, onShowHideNikki: () => {}, onPause: () => {}, onResume: () => {}, onExit: () => {},
+    onOpenLogFile: () => {}, getNikkiVisible: () => true, getNikkiPaused: () => false,
+  });
+  assert(tm.tray.menu.items.some((item) => item.label === "Open log file"), "Tray should provide Open log file");
+  tm.destroy();
 });
 
 test("Floating route has NO chat input and uses contextual reminder actions", () => {

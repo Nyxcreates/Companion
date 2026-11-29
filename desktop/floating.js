@@ -266,8 +266,14 @@ class FloatingManager {
       visibleOnFullScreen: this.allowOverFullscreen,
     });
 
-    // Default to click-through so transparent pixels never obstruct user work (disabled in NIKKI_DEBUG).
-    this.window.setIgnoreMouseEvents(!IS_NIKKI_DEBUG, { forward: true });
+    // Hover-based click-through prevents the renderer from receiving the
+    // mouse events needed to re-enable interaction. Keep the window interactive.
+    this.window.setIgnoreMouseEvents(false);
+    const logBounds = (reason) => {
+      try { console.log(`[Floating] ${reason} bounds=${JSON.stringify(this.window?.getBounds?.())}`); } catch {}
+    };
+    this.window.on("move", () => logBounds("move"));
+    this.window.on("resize", () => logBounds("resize"));
 
     const floatingUrl = `${this.baseUrl.replace(/\/$/, "")}/desktop/floating`;
     this._usingFallbackPage = false;
@@ -362,7 +368,7 @@ class FloatingManager {
 
       if (currentUrl && !currentUrl.startsWith("data:")) {
         this._usingFallbackPage = false;
-        this.window.setIgnoreMouseEvents(!IS_NIKKI_DEBUG, { forward: true });
+        this.window.setIgnoreMouseEvents(false);
 
         // ── Task 4: Re-clamp to screen on every real page load ──────────
         this.ensureOnScreenBounds();
@@ -382,11 +388,9 @@ class FloatingManager {
       }, 1000);
     });
 
-    if (IS_NIKKI_DEBUG) {
-      this.window.webContents.on("console-message", (_event, level, message) => {
-        console.log(`[Floating renderer:${level}] ${message}`);
-      });
-    }
+    this.window.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+      console.log(`[Floating renderer:${level}] ${message} (${sourceId}:${line})`);
+    });
 
     this.window.once("ready-to-show", () => {
       if (IS_NIKKI_DEBUG) {
@@ -577,11 +581,8 @@ class FloatingManager {
    */
   setIgnoreMouse(ignore) {
     if (!this.window || this.window.isDestroyed()) return;
-    if (IS_NIKKI_DEBUG) {
-      this.window.setIgnoreMouseEvents(false);
-      return;
-    }
-    this.window.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+    this.window.setIgnoreMouseEvents(false);
+    console.log(`[Floating] setIgnoreMouse(${Boolean(ignore)}) -> false`);
   }
 
   setVisible(visible) {

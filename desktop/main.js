@@ -36,12 +36,46 @@ if (typeof electron === "string" || !electron.app) {
   return;
 }
 
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerMonitor, session } = electron;
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell } = electron;
 const { TrayManager } = require("./tray");
 const { SessionWatcher } = require("./session");
 const { FloatingManager } = require("./floating");
 const { FullscreenDetector } = require("./fullscreen");
 const { LocalSessionMonitor } = require("./sessionMonitor");
+
+// Packaged builds do not have a console. Keep a small diagnostic log in userData.
+const fs = require("fs");
+let logStream = null;
+function log(level, ...args) {
+  const line = `[${new Date().toISOString()}] [${level}] ${args.map((value) => {
+    if (value instanceof Error) return `${value.message}\n${value.stack || ""}`;
+    if (typeof value === "string") return value;
+    try { return JSON.stringify(value); } catch { return String(value); }
+  }).join(" ")}\n`;
+  try {
+    if (!logStream) {
+      const logDir = path.join(app.getPath("userData"), "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      logStream = fs.createWriteStream(path.join(logDir, "main.log"), { flags: "a" });
+    }
+    logStream.write(line);
+  } catch {}
+}
+console.log = (...args) => log("INFO", ...args);
+console.warn = (...args) => log("WARN", ...args);
+console.error = (...args) => log("ERROR", ...args);
+const rawIpcOn = ipcMain.on.bind(ipcMain);
+ipcMain.on = (channel, listener) => rawIpcOn(channel, (event, ...args) => {
+  log("IPC", channel);
+  return listener(event, ...args);
+});
+const rawIpcHandle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => rawIpcHandle(channel, (event, ...args) => {
+  log("IPC invoke", channel);
+  return listener(event, ...args);
+});
+process.on("uncaughtException", (error) => log("FATAL", error));
+process.on("unhandledRejection", (error) => log("REJECTION", error));
 
 // Keep the development and installed builds on the same single-instance identity.
 app.setName("Companion");
@@ -95,6 +129,7 @@ if (!gotLock) {
 // Match electron-builder appId so Windows 10/11 toast notifications & shortcuts work properly
 if (process.platform === "win32" && typeof app.setAppUserModelId === "function") {
   app.setAppUserModelId("com.companion.desktop");
+  log("APP", "setAppUserModelId before ready", "com.companion.desktop");
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -165,6 +200,7 @@ async function desktopApiRequest(route, options = {}) {
 
 async function performDesktopNotificationAction(item, action) {
   try {
+    log("NOTIFICATION", "action", action, { kind: item.kind, key: item.stableKey || item.uniqueKey || item.id });
     if (item.kind === "nudge") {
       const token = action === "done" ? item.doneToken : item.snoozeToken;
       if (token) await desktopApiRequest("/api/nikki/nudge/action-token", {
@@ -212,9 +248,11 @@ function openDesktopNotification(item) {
 
 function showDesktopNotification(item) {
   if (!Notification.isSupported()) {
-    console.warn("[Desktop Notifications] Native notifications are unavailable. Check Windows notification permissions and Focus Assist / Do Not Disturb.");
+    log("NOTIFICATION", "Notification.isSupported()=false");
+    showNotificationWarning("Windows notifications are unavailable. Check Windows Settings → System → Notifications.");
     return;
   }
+  log("NOTIFICATION", "Notification.isSupported()=true", { title: item.title || "Nikki", kind: item.kind });
   const toast = new Notification({
     title: item.title || "Nikki",
     body: item.body || "Nikki has a check-in for you.",
@@ -229,24 +267,40 @@ function showDesktopNotification(item) {
   });
   let shown = false;
   const visibilityTimer = setTimeout(() => {
-    if (!shown) console.warn("[Desktop Notifications] Windows did not confirm showing this notification. Focus Assist / Do Not Disturb or Windows notification permissions may be suppressing it.");
+    if (!shown) {
+      log("NOTIFICATION", "No show event within 5 seconds; Windows notification settings, Focus Assist, or Do Not Disturb may be blocking it.");
+      showNotificationWarning("Windows may be blocking notifications. Check Windows Settings → System → Notifications, including Focus Assist / Do Not Disturb.");
+    }
   }, 5000);
   visibilityTimer.unref?.();
   toast.on("show", () => { shown = true; clearTimeout(visibilityTimer); });
   toast.on("failed", (_event, error) => {
     clearTimeout(visibilityTimer);
-    console.warn("[Desktop Notifications] Windows notification failed; check Focus Assist / Do Not Disturb and notification permissions:", error || "unknown error");
+    log("NOTIFICATION", "failed", error || "unknown error");
+    showNotificationWarning("Windows could not show this notification. Check Windows Settings → System → Notifications.");
   });
-  toast.on("click", () => openDesktopNotification(item));
+  toast.on("show", () => log("NOTIFICATION", "show event", { title: item.title || "Nikki", kind: item.kind }));
+  toast.on("click", () => { log("NOTIFICATION", "click", { kind: item.kind }); openDesktopNotification(item); });
   toast.on("action", (_event, actionIndex) => {
+    log("NOTIFICATION", "action button", actionIndex, { kind: item.kind });
     if (actionIndex === 0) void performDesktopNotificationAction(item, "done");
     else if (actionIndex === 1) void performDesktopNotificationAction(item, "snooze");
     else if (actionIndex === 2) openDesktopNotification(item);
   });
-  toast.show();
+  try { toast.show(); log("NOTIFICATION", "show() called"); }
+  catch (error) { log("NOTIFICATION", "show() threw", error); showNotificationWarning("Windows could not show this notification. Check Windows Settings → System → Notifications."); }
+}
+
+function showNotificationWarning(message) {
+  log("NOTIFICATION", "in-app warning", message);
+  try {
+    floatingManager?.window?.webContents?.send("companion:notification-warning", message);
+    if (trayManager) trayManager.showBalloon("Companion notifications blocked", "Check Windows Settings → System → Notifications.");
+  } catch (error) { log("NOTIFICATION", "Could not display in-app warning", error); }
 }
 
 function showTestNativeNotification() {
+  log("TRAY", "Send test notification selected");
   showDesktopNotification({ kind: "test", title: "Companion test notification", body: "Windows native notifications are enabled.", url: "/dashboard" });
 }
 
@@ -337,6 +391,10 @@ function createMainWindow() {
       backgroundThrottling: false,
     },
   });
+  log("WINDOW", "main created", mainWindow.getBounds());
+  mainWindow.on("move", () => log("WINDOW", "main bounds", mainWindow?.getBounds()));
+  mainWindow.on("resize", () => log("WINDOW", "main bounds", mainWindow?.getBounds()));
+  mainWindow.webContents.on("console-message", (_event, level, message, line, sourceId) => log("RENDERER", { level, message, line, sourceId }));
 
   if (typeof mainWindow.removeMenu === "function") {
     mainWindow.removeMenu();
@@ -361,6 +419,7 @@ function createMainWindow() {
 
   // Show a main window only after an explicit request from the tray or Nikki.
   mainWindow.once("ready-to-show", () => {
+    log("WINDOW", "main ready-to-show", mainWindow?.getBounds());
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
@@ -435,6 +494,13 @@ app.whenReady().then(async () => {
     onToggleAllowFullscreen: () => toggleAllowFullscreen(),
     onToggleAutoLaunch: () => toggleAutoLaunch(),
     onSendTestNotification: () => showTestNativeNotification(),
+    onOpenLogFile: () => {
+      const logPath = path.join(app.getPath("userData"), "logs", "main.log");
+      log("TRAY", "Open log file", logPath);
+      fs.mkdirSync(path.dirname(logPath), { recursive: true });
+      if (!fs.existsSync(logPath)) fs.writeFileSync(logPath, "Companion diagnostic log\n");
+      void shell.openPath(logPath).then((error) => { if (error) log("ERROR", "Unable to open log file", error); });
+    },
     onExit: () => exitApp(),
     getNikkiVisible: () => nikkiVisible,
     getNikkiPaused: () => nikkiPaused,
@@ -817,28 +883,21 @@ function registerIPC() {
     }
   });
 
-  ipcMain.on("companion:open-conversation", (_event, payload) => {
+  ipcMain.handle("companion:open-conversation", async (_event, payload) => {
+    log("IPC", "companion:open-conversation");
     showWindow();
-    if (payload?.focusOnly) {
-      return;
-    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       const conversationId = payload?.conversationId;
       const currentUrl = mainWindow.webContents.getURL() || "";
-
-      if (currentUrl.includes("/dashboard")) {
-        if (conversationId) {
-          mainWindow.webContents.send("companion:open-conversation-id", conversationId);
-        }
-        return;
-      }
-
       const base = COMPANION_URL.replace(/\/$/, "");
-      const targetUrl = conversationId
-        ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}`
-        : `${base}/dashboard`;
-      mainWindow.loadURL(targetUrl);
+      const targetUrl = conversationId ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}` : `${base}/dashboard`;
+      if (!currentUrl.startsWith(targetUrl)) await mainWindow.loadURL(targetUrl);
+      if (conversationId && currentUrl.includes("/dashboard")) mainWindow.webContents.send("companion:open-conversation-id", conversationId);
+      mainWindow.webContents.focus();
+      mainWindow.webContents.executeJavaScript(`(() => { let tries = 0; const focus = () => { const input = document.querySelector('[aria-label="Message"]'); if (input) { input.focus(); return; } if (++tries < 20) setTimeout(focus, 500); }; focus(); })()`).catch((error) => log("WARN", "Chat input focus failed", error));
+      return { ok: true };
     }
+    return { ok: false, error: "Companion window could not be opened." };
   });
 
   ipcMain.handle("companion:get-desktop-settings", () => ({

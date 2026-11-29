@@ -283,6 +283,11 @@ export default function FloatingNikkiPage() {
   useEffect(() => {
     const desktop = window.companionDesktop;
     if (!desktop) return;
+    const unsubWarning = desktop.onNotificationWarning?.((message) => {
+      setActionError(message);
+      setOverlayState((prev) => ({ ...prev, minimized: false }));
+      setNudge({ id: "notification-warning", trigger: "general_checkin", message, pose: "concerned" });
+    });
 
     const unsubNudge = desktop.onFloatingNudge((incoming) => {
       if (incoming?.id) {
@@ -337,6 +342,7 @@ export default function FloatingNikkiPage() {
       unsubNudge();
       unsubState();
       unsubLongSession?.();
+      unsubWarning?.();
     };
   }, [firebaseUser]);
 
@@ -368,13 +374,11 @@ export default function FloatingNikkiPage() {
   // Dynamic click-through on transparent regions
   const handleMouseEnterInteractive = useCallback(() => {
     setIsHovered(true);
-    window.companionDesktop?.setFloatingIgnoreMouse(false);
   }, []);
 
   const handleMouseLeaveInteractive = useCallback(() => {
     if (isDraggingRef.current) return;
     setIsHovered(false);
-    window.companionDesktop?.setFloatingIgnoreMouse(true);
   }, []);
 
   // Drag-to-reposition using screen coordinates
@@ -427,7 +431,8 @@ export default function FloatingNikkiPage() {
       try {
         if (!firebaseUser) {
           if (window.companionDesktop?.openMainConversation) {
-            window.companionDesktop.openMainConversation({ nudgeId: nudge?.id });
+            const result = await window.companionDesktop.openMainConversation({ nudgeId: nudge?.id });
+            if (!result?.ok) throw new Error(result?.error || "Companion could not be opened.");
           } else {
             window.open("/dashboard", "_blank");
           }
@@ -459,16 +464,19 @@ export default function FloatingNikkiPage() {
         setNudge(null);
 
         if (window.companionDesktop?.openMainConversation) {
-          window.companionDesktop.openMainConversation({
+          const result = await window.companionDesktop.openMainConversation({
             conversationId: conversationId || undefined,
             nudgeId: nudge?.id,
           });
+          if (!result?.ok) throw new Error(result?.error || "Companion could not be opened.");
         } else {
           const target = conversationId
             ? `/dashboard?conversationId=${encodeURIComponent(conversationId)}`
             : "/dashboard";
           window.open(target, "_blank");
         }
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Couldn't open Companion. Try Open Companion from the tray.");
       } finally {
         setIsActing(false);
       }
@@ -1042,6 +1050,7 @@ export default function FloatingNikkiPage() {
           <span className="px-1 text-white/50" title="Drag to move Nikki">
             <Move className="h-3 w-3" />
           </span>
+          {actionError && <span role="alert" className="max-w-48 px-1 text-[10px] text-rose-300">{actionError}</span>}
           {!isOnline && (
             <span className="px-1 text-amber-300" title="Offline — waiting to reconnect">
               <WifiOff className="h-3 w-3" />
@@ -1081,14 +1090,20 @@ export default function FloatingNikkiPage() {
         {/* Minimized pill vs Animated CompanionCharacter (draggable via -webkit-app-region: drag) */}
         {overlayState.minimized ? (
           <div
-            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             className="flex h-12 w-12 cursor-grab items-center justify-center rounded-full border border-violet-400/40 bg-[#161533]/90 shadow-lg backdrop-blur-md active:cursor-grabbing"
           >
             <CompanionCharacter pose="idle" className="h-10 w-10" />
           </div>
         ) : (
           <div
-            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             className="relative cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
           >
             <CompanionCharacter pose={currentPose} className="h-24 w-24" />

@@ -46,6 +46,9 @@ export interface CompanionDesktopAPI {
   /** Listen for Nikki pause/resume from the system tray. */
   onNikkiPause: (callback: (paused: boolean) => void) => () => void;
 
+  /** Show native notification delivery warnings in the floating Nikki bubble. */
+  onNotificationWarning?: (callback: (message: string) => void) => () => void;
+
   /** Toggle click-through on the floating Nikki window. */
   setFloatingIgnoreMouse: (ignore: boolean) => void;
 
@@ -59,7 +62,7 @@ export interface CompanionDesktopAPI {
   hideFloatingNikki: () => void;
 
   /** Open the main Companion conversation window (optionally focused on a new conversation or nudge). */
-  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; focusOnly?: boolean }) => void;
+  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; focusOnly?: boolean }) => Promise<{ ok: boolean; error?: string }>;
 
   /** Read desktop-specific settings (autoLaunch, floatingVisible, longSessionEnabled, longSessionIntervalMinutes). */
   getDesktopSettings?: () => Promise<{
