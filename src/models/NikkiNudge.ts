@@ -1,7 +1,7 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
 import type { NikkiStrictness } from "@/types/notification";
 
-export type NikkiNudgeStatus = "created" | "delivered" | "replied" | "done" | "dismissed" | "snoozed" | "expired";
+export type NikkiNudgeStatus = "created" | "sending" | "delivered" | "replied" | "done" | "dismissed" | "snoozed" | "expired";
 
 export type NikkiTrigger =
   | "no_timetable"
@@ -85,7 +85,7 @@ const NikkiNudgeSchema = new Schema<NikkiNudgeDocument>(
     message: { type: String, required: true },
     status: {
       type: String,
-      enum: ["created", "delivered", "replied", "done", "dismissed", "snoozed", "expired"],
+      enum: ["created", "sending", "delivered", "replied", "done", "dismissed", "snoozed", "expired"],
       default: "created",
       index: true,
     },

@@ -182,11 +182,30 @@ export default function FloatingNikkiPage() {
       authenticated: isAuth,
       uid: firebaseUser?.uid ?? null,
     });
+    if (!firebaseUser) {
+      window.companionDesktop?.reportAuthToken?.(null);
+      return;
+    }
+    let active = true;
+    const refreshToken = async (forceRefresh = false) => {
+      try {
+        const token = await firebaseUser.getIdToken(forceRefresh);
+        if (active) window.companionDesktop?.reportAuthToken?.(token);
+      } catch {
+        if (active) window.companionDesktop?.reportAuthToken?.(null);
+      }
+    };
+    void refreshToken();
+    const refreshTimer = setInterval(() => void refreshToken(true), 45 * 60_000);
+    return () => {
+      active = false;
+      clearInterval(refreshTimer);
+    };
   }, [firebaseUser, authLoading]);
 
   // Poll /api/nikki/nudge?evaluate=1
   const pollPendingNudge = useCallback(async () => {
-    if (!firebaseUser || !navigator.onLine) return;
+    if (!firebaseUser || !navigator.onLine || Boolean(window.companionDesktop)) return;
     try {
       const tz = encodeURIComponent(getTimezone());
       const res = await authFetch(`/api/nikki/nudge?evaluate=1&timezone=${tz}`);
@@ -293,6 +312,8 @@ export default function FloatingNikkiPage() {
         if (!res.ok) return;
         const json = await res.json();
         const data = json?.data;
+        const runningInElectron = Boolean(window.companionDesktop);
+        if (runningInElectron) return; // Main process polls and delivers native notifications.
         if (data?.id) {
           lastSeenNudgeIdRef.current = data.id;
           setActionError(null);
@@ -323,6 +344,7 @@ export default function FloatingNikkiPage() {
   useEffect(() => {
     if (
       !firebaseUser ||
+      window.companionDesktop ||
       overlayState.paused ||
       overlayState.dnd ||
       !overlayState.visible ||

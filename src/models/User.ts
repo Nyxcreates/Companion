@@ -14,6 +14,7 @@ export interface UserDocument extends Document {
   displayName: string | null;
   companionName: string | null;
   timezone: string | null;
+  desktopNotificationsLastSeenAt?: Date | null;
   onboardingCompleted: boolean;
   introCompleted: boolean;
   theme: "dark" | "light";
@@ -46,6 +47,7 @@ const UserSchema = new Schema<UserDocument>(
     displayName: { type: String, default: null },
     companionName: { type: String, default: null },
     timezone: { type: String, default: null },
+    desktopNotificationsLastSeenAt: { type: Date, default: null },
     onboardingCompleted: { type: Boolean, default: false },
     introCompleted: { type: Boolean, default: false },
     theme: { type: String, enum: ["dark", "light"], default: "dark" },

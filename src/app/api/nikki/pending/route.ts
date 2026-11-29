@@ -1,0 +1,147 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireAuthenticatedUser, ApiAuthError } from "@/lib/api/requireUser";
+import { connectToDatabase } from "@/lib/mongodb";
+import { NikkiNudgeModel } from "@/models/NikkiNudge";
+import { TimetableReminderModel } from "@/models/TimetableReminder";
+import { NotificationModel } from "@/models/Notification";
+import { NotificationPreferenceModel } from "@/models/NotificationPreference";
+import { UserModel } from "@/models/User";
+import { signNudgeActionToken } from "@/lib/nikki/actionToken";
+import { resolveUserTimezone } from "@/lib/time/currentTime";
+
+export const runtime = "nodejs";
+
+function inQuietHours(start: string | null | undefined, end: string | null | undefined, timezone: string, now: Date) {
+  if (!start || !end) return false;
+  try {
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
+    const [hour, minute] = time.split(":").map(Number);
+    const [startHour, startMinute] = start.split(":").map(Number);
+    const [endHour, endMinute] = end.split(":").map(Number);
+    const currentMinutes = hour * 60 + minute;
+    const startMinutes = startHour * 60 + startMinute;
+    const endMinutes = endHour * 60 + endMinute;
+    return startMinutes <= endMinutes
+      ? currentMinutes >= startMinutes && currentMinutes < endMinutes
+      : currentMinutes >= startMinutes || currentMinutes < endMinutes;
+  } catch {
+    return false;
+  }
+}
+
+function categoryEnabled(prefs: { categoriesEnabled?: unknown } | null, category: string) {
+  if (!prefs?.categoriesEnabled) return true;
+  const categories = prefs.categoriesEnabled as Map<string, boolean> | Record<string, boolean>;
+  return categories instanceof Map ? categories.get(category) !== false : categories[category] !== false;
+}
+
+/** Owner-authenticated poll-and-claim endpoint used by the Electron main process. */
+export async function GET(request: NextRequest) {
+  try {
+    const user = await requireAuthenticatedUser(request);
+    await connectToDatabase();
+    const now = new Date();
+    await UserModel.updateOne({ firebaseUid: user.uid }, { $set: { desktopNotificationsLastSeenAt: now } });
+
+    const [prefs, profile] = await Promise.all([
+      NotificationPreferenceModel.findOne({ firebaseUid: user.uid }).lean(),
+      UserModel.findOne({ firebaseUid: user.uid }).select("timezone").lean(),
+    ]);
+    const timezone = resolveUserTimezone(null, profile?.timezone);
+    if (prefs?.proactiveEnabled === false || (prefs?.pausedUntil && new Date(prefs.pausedUntil) > now) || inQuietHours(prefs?.quietHoursStart, prefs?.quietHoursEnd, timezone, now)) {
+      return NextResponse.json({ data: null });
+    }
+
+    const cutoff = new Date(now.getTime() - 10 * 60_000);
+    const [lastNudge, lastNotification, lastReminder] = await Promise.all([
+      NikkiNudgeModel.findOne({ firebaseUid: user.uid, deliveredAt: { $gte: cutoff } }).select("deliveredAt").lean(),
+      NotificationModel.findOne({ firebaseUid: user.uid, deliveryStatus: "delivered", deliveredAt: { $gte: cutoff } }).select("deliveredAt").lean(),
+      TimetableReminderModel.findOne({ firebaseUid: user.uid, $or: [{ initialSentAt: { $gte: cutoff } }, { lastNudgeAt: { $gte: cutoff } }] }).select("initialSentAt lastNudgeAt").lean(),
+    ]);
+    if (lastNudge || lastNotification || lastReminder) return NextResponse.json({ data: null });
+
+    const nudge = await NikkiNudgeModel.findOne({
+      firebaseUid: user.uid,
+      $or: [{ status: "created" }, { status: "snoozed", snoozedUntil: { $lte: now } }],
+    }).sort({ createdAt: 1 }).lean();
+    if (nudge && categoryEnabled(prefs, "nikki_supportive")) {
+      const claimed = await NikkiNudgeModel.findOneAndUpdate(
+        { _id: nudge._id, firebaseUid: user.uid, status: nudge.status, ...(nudge.status === "snoozed" ? { snoozedUntil: { $lte: now } } : {}) },
+        { $set: { status: "delivered", deliveredAt: now, snoozedUntil: null, "metadata.deliveryChannel": "desktop", "metadata.deliverySkipReason": null } },
+        { new: true }
+      );
+      if (claimed) {
+        const id = String(claimed._id);
+        return NextResponse.json({ data: {
+          kind: "nudge", id, stableKey: nudge.status === "snoozed" ? `${claimed.idempotencyKey}:snooze:${nudge.snoozedUntil?.getTime() || now.getTime()}` : claimed.idempotencyKey, trigger: claimed.trigger,
+          title: profile?.companionName || "Nikki", body: claimed.message, url: `/?openNikki=${id}`,
+          doneToken: signNudgeActionToken({ uid: user.uid, nudgeId: id, trigger: claimed.trigger, action: "done" }),
+          snoozeToken: signNudgeActionToken({ uid: user.uid, nudgeId: id, trigger: claimed.trigger, action: "snooze", minutes: 15 }),
+          metadata: claimed.metadata || {},
+        } });
+      }
+    }
+
+    const reminder = await TimetableReminderModel.findOne({
+      firebaseUid: user.uid,
+      $or: [
+        { status: "pending", triggerAt: { $lte: now } },
+        { status: "sent", nudgeAt: { $ne: null, $lte: now } },
+        { status: "later", nudgeAt: { $ne: null, $lte: now } },
+      ],
+    }).sort({ triggerAt: 1 }).lean();
+    if (reminder) {
+      const category = reminder.itemType === "commitment" ? "commitment_reminder" : "timetable_reminder";
+      if (categoryEnabled(prefs, category)) {
+        const isInitial = reminder.status === "pending";
+        const willUseFollowup = reminder.nudgesSent + (reminder.status === "pending" ? 0 : 1) < Math.max(0, reminder.maxNudges - reminder.userDismissedCount);
+        const nextNudgeAt = willUseFollowup ? new Date(now.getTime() + 15 * 60_000) : null;
+        const claimed = isInitial
+          ? await TimetableReminderModel.findOneAndUpdate(
+              { _id: reminder._id, firebaseUid: user.uid, status: "pending", triggerAt: { $lte: now } },
+              { $set: { status: "sent", initialSentAt: now, nudgeAt: nextNudgeAt, deliveryChannel: "desktop", skipReason: null } },
+              { new: true }
+            )
+          : await TimetableReminderModel.findOneAndUpdate(
+              { _id: reminder._id, firebaseUid: user.uid, status: reminder.status, nudgeAt: { $lte: now } },
+              { $set: { status: "sent", nudgeAt: nextNudgeAt, lastNudgeAt: now, deliveryChannel: "desktop", skipReason: null }, $inc: { nudgesSent: 1 } },
+              { new: true }
+            );
+        if (claimed) {
+          const stableKey = `${claimed.uniqueKey}:desktop:${isInitial ? "start" : `followup-${claimed.nudgesSent}`}`;
+          const name = profile?.companionName || "Nikki";
+          return NextResponse.json({ data: {
+            kind: "timetable", id: String(claimed._id), stableKey, trigger: "timetable_reminder",
+            title: `${name} ✨`, body: isInitial ? `Time for “${claimed.itemTitle}”. Ready to get started?` : `“${claimed.itemTitle}” is ready when you are.`,
+            url: "/plan?tab=schedule", reminderId: String(claimed._id), uniqueKey: claimed.uniqueKey,
+          } });
+        }
+      }
+    }
+
+    const notification = await NotificationModel.findOne({
+      firebaseUid: user.uid,
+      deliveryStatus: "pending",
+      dismissed: false,
+      $or: [{ snoozedUntil: null }, { snoozedUntil: { $lte: now } }],
+    }).sort({ createdAt: 1 }).lean();
+    if (notification && categoryEnabled(prefs, notification.category)) {
+      const claimed = await NotificationModel.findOneAndUpdate(
+        { _id: notification._id, firebaseUid: user.uid, deliveryStatus: "pending", dismissed: false, $or: [{ snoozedUntil: null }, { snoozedUntil: { $lte: now } }] },
+        { $set: { deliveryStatus: "delivered", deliveryChannel: "desktop", deliveredAt: now } },
+        { new: true }
+      );
+      if (claimed) return NextResponse.json({ data: {
+        kind: "notification", id: String(claimed._id), stableKey: notification.snoozedUntil ? `notification:${String(claimed._id)}:snooze:${new Date(notification.snoozedUntil).getTime()}` : `notification:${String(claimed._id)}`,
+        title: claimed.title, body: claimed.body, url: claimed.actionUrl || "/dashboard",
+        notificationId: String(claimed._id), category: claimed.category,
+      } });
+    }
+
+    return NextResponse.json({ data: null });
+  } catch (error) {
+    if (error instanceof ApiAuthError) return NextResponse.json({ error: { message: error.message, code: error.code } }, { status: error.status });
+    console.error("[Companion Desktop Notifications] Poll failed:", error instanceof Error ? error.message : "unknown error");
+    return NextResponse.json({ error: { message: "Unable to fetch pending notifications.", code: "INTERNAL_ERROR" } }, { status: 500 });
+  }
+}

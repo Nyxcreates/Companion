@@ -2,6 +2,7 @@ import { setVapidDetails, sendNotification } from "web-push";
 import { connectToDatabase } from "@/lib/mongodb";
 import { PushSubscriptionModel } from "@/models/PushSubscription";
 import { NotificationPreferenceModel } from "@/models/NotificationPreference";
+import { UserModel } from "@/models/User";
 import type { NotificationCategory } from "@/lib/notifications/categories";
 import {
   cleanEnvValue,
@@ -168,6 +169,16 @@ export async function sendPushToUser(
   }
 
   await connectToDatabase();
+
+  // A signed-in desktop client polls and receives these notifications natively.
+  // Avoid sending a second Web Push while that desktop poller is alive.
+  const desktopClient = await UserModel.findOne({
+    firebaseUid,
+    desktopNotificationsLastSeenAt: { $gte: new Date(Date.now() - 150_000) },
+  }).select("_id").lean();
+  if (desktopClient) {
+    return { success: false, reason: "DESKTOP_ACTIVE", sentCount: 0, removedCount: 0 };
+  }
 
   // 1. Verify User Preferences (proactiveEnabled, pause, category opt-outs)
   const prefs = await NotificationPreferenceModel.findOne({ firebaseUid });

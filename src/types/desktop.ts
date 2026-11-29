@@ -31,6 +31,8 @@ export interface CompanionDesktopAPI {
 
   /** Report Firebase auth state to the main process. */
   reportAuthState: (state: { authenticated: boolean; uid?: string | null }) => void;
+  /** Supply a short-lived Firebase ID token for authenticated main-process polling. */
+  reportAuthToken?: (token: string | null) => void;
 
   /** Report online/offline connectivity. */
   reportOnlineStatus: (isOnline: boolean) => void;

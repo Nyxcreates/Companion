@@ -122,7 +122,7 @@ export async function GET(request: NextRequest) {
           snoozedUntil: { $lte: now },
         },
         {
-          $set: { status: "delivered", snoozedUntil: null, deliveredAt: now },
+          $set: { status: "delivered", snoozedUntil: null, deliveredAt: now, "metadata.deliveryChannel": "web" },
         },
         { sort: { snoozedUntil: 1 }, new: true }
       );
@@ -139,7 +139,7 @@ export async function GET(request: NextRequest) {
         status: "created",
       },
       {
-        $set: { status: "delivered", deliveredAt: now },
+        $set: { status: "delivered", deliveredAt: now, "metadata.deliveryChannel": "web" },
       },
       { sort: { createdAt: -1 }, new: true }
     );
@@ -240,12 +240,6 @@ export async function POST(request: NextRequest) {
 
     if (!nudge) {
       return NextResponse.json({ data: null });
-    }
-
-    if (nudge.status !== "delivered") {
-      nudge.status = "delivered";
-      nudge.deliveredAt = now;
-      await nudge.save();
     }
 
     const prefs = await NotificationPreferenceModel.findOne({ firebaseUid: user.uid })

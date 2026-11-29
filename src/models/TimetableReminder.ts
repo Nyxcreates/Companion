@@ -27,6 +27,7 @@ export interface TimetableReminderDocument extends Document {
 
   status: TimetableReminderStatus;
   skipReason?: string | null;
+  deliveryChannel?: "push" | "desktop" | null;
   initialSentAt: Date | null;
   nudgesSent: number;
   maxNudges: number;
@@ -59,6 +60,7 @@ const TimetableReminderSchema = new Schema<TimetableReminderDocument>(
       index: true,
     },
     skipReason: { type: String, default: null },
+    deliveryChannel: { type: String, enum: ["push", "desktop", null], default: null },
     initialSentAt: { type: Date, default: null },
     nudgesSent: { type: Number, default: 0 },
     maxNudges: { type: Number, default: 2 },

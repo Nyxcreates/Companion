@@ -17,6 +17,14 @@ import { normalizeGreetingForHour } from "./greeting";
 
 async function deliverNudge(context: NikkiContextSnapshot, decision: NikkiDecision, nudge: NikkiNudgeDocument): Promise<void> {
   if (nudge.status !== "created") return;
+  const claimed = await NikkiNudgeModel.findOneAndUpdate(
+    { _id: nudge._id, firebaseUid: context.firebaseUid, status: "created" },
+    { $set: { status: "sending", "metadata.deliveryChannel": "push" } },
+    { new: true }
+  );
+  if (!claimed) return;
+  nudge.status = "sending";
+  nudge.metadata = { ...(nudge.metadata || {}), deliveryChannel: "push" };
   try {
     const result = await deliverNudgePush({
       uid: context.firebaseUid,
@@ -32,13 +40,15 @@ async function deliverNudge(context: NikkiContextSnapshot, decision: NikkiDecisi
     if (result.success && result.sentCount > 0) {
       nudge.status = "delivered";
       nudge.deliveredAt = new Date();
-      nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: null };
+      nudge.metadata = { ...(nudge.metadata || {}), deliveryChannel: "push", deliverySkipReason: null };
     } else {
-      nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: result.reason || "PUSH_DELIVERY_FAILED" };
+      nudge.status = "created";
+      nudge.metadata = { ...(nudge.metadata || {}), deliveryChannel: null, deliverySkipReason: result.reason || "PUSH_DELIVERY_FAILED" };
     }
     await nudge.save();
   } catch (err) {
-    nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: "PUSH_DELIVERY_FAILED" };
+    nudge.status = "created";
+    nudge.metadata = { ...(nudge.metadata || {}), deliveryChannel: null, deliverySkipReason: "PUSH_DELIVERY_FAILED" };
     await nudge.save();
     console.warn("[Companion Nikki Speak] Push delivery failed:", err);
   }

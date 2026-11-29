@@ -116,6 +116,11 @@ let fullscreenDetector = null;
 
 /** @type {LocalSessionMonitor | null} */
 let localSessionMonitor = null;
+let desktopIdToken = null;
+let desktopPollTimer = null;
+let desktopPollInFlight = false;
+let desktopNotificationStore = null;
+let lastDesktopPollErrorAt = 0;
 
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
 let isQuitting = false;
@@ -126,6 +131,177 @@ let nikkiVisible = true;
 
 /** Whether Nikki is paused (proactive nudges suppressed). */
 let nikkiPaused = false;
+
+function createDesktopNotificationStore() {
+  try {
+    const Store = require("electron-store");
+    return new Store({ name: "companion-notifications", defaults: { shownKeys: {} } });
+  } catch {
+    return { get: (_key, fallback) => fallback, set: () => {} };
+  }
+}
+
+function claimDesktopNotificationKey(key) {
+  if (!key || !desktopNotificationStore) return false;
+  const shown = desktopNotificationStore.get("shownKeys", {}) || {};
+  if (shown[key]) return false;
+  shown[key] = Date.now();
+  desktopNotificationStore.set("shownKeys", shown);
+  return true;
+}
+
+function authHeaders(extra = {}) {
+  return { ...extra, ...(desktopIdToken ? { Authorization: `Bearer ${desktopIdToken}` } : {}) };
+}
+
+async function desktopApiRequest(route, options = {}) {
+  const companionSession = session.fromPartition("persist:companion");
+  return companionSession.fetch(`${COMPANION_URL.replace(/\/$/, "")}${route}`, {
+    credentials: "include",
+    ...options,
+    headers: authHeaders(options.headers || {}),
+  });
+}
+
+async function performDesktopNotificationAction(item, action) {
+  try {
+    if (item.kind === "nudge") {
+      const token = action === "done" ? item.doneToken : item.snoozeToken;
+      if (token) await desktopApiRequest("/api/nikki/nudge/action-token", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
+      });
+      return;
+    }
+    if (item.kind === "timetable") {
+      await desktopApiRequest("/api/nikki/nudge/action", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: action === "done" ? "done" : "snooze", trigger: "timetable_unstarted", minutes: 15, metadata: { uniqueKey: item.uniqueKey } }),
+      });
+      return;
+    }
+    await desktopApiRequest("/api/notifications", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: action === "done" ? "dismiss" : "snooze", notificationId: item.notificationId, minutes: 15 }),
+    });
+  } catch (error) {
+    console.warn("[Desktop Notifications] Could not apply notification action:", error instanceof Error ? error.message : "unknown error");
+  }
+}
+
+function openDesktopNotification(item) {
+  if (item.kind === "nudge") {
+    bringNikkiToFront();
+    if (floatingManager?.window && !floatingManager.window.isDestroyed()) {
+      floatingManager.window.webContents.send("companion:floating-nudge", {
+        id: item.id, trigger: item.trigger, message: item.body, pose: "speaking",
+        metadata: { ...(item.metadata || {}), idempotencyKey: item.stableKey, doneToken: item.doneToken, snoozeToken: item.snoozeToken },
+      });
+    }
+    return;
+  }
+  try {
+    const target = new URL(item.url || "/dashboard", COMPANION_URL);
+    if (target.origin !== new URL(COMPANION_URL).origin) throw new Error("Cross-origin notification URL rejected");
+    showWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(target.href);
+  } catch (error) {
+    console.warn("[Desktop Notifications] Invalid notification URL:", error instanceof Error ? error.message : "unknown error");
+    showWindow();
+  }
+}
+
+function showDesktopNotification(item) {
+  if (!Notification.isSupported()) {
+    console.warn("[Desktop Notifications] Native notifications are unavailable. Check Windows notification permissions and Focus Assist / Do Not Disturb.");
+    return;
+  }
+  const toast = new Notification({
+    title: item.title || "Nikki",
+    body: item.body || "Nikki has a check-in for you.",
+    icon: path.join(__dirname, "icons", "icon-256.png"),
+    silent: false,
+    timeoutType: "default",
+    actions: item.kind === "test" ? [] : [
+      { type: "button", text: "Done" },
+      { type: "button", text: "Snooze 15 min" },
+      { type: "button", text: "Open" },
+    ],
+  });
+  let shown = false;
+  const visibilityTimer = setTimeout(() => {
+    if (!shown) console.warn("[Desktop Notifications] Windows did not confirm showing this notification. Focus Assist / Do Not Disturb or Windows notification permissions may be suppressing it.");
+  }, 5000);
+  visibilityTimer.unref?.();
+  toast.on("show", () => { shown = true; clearTimeout(visibilityTimer); });
+  toast.on("failed", (_event, error) => {
+    clearTimeout(visibilityTimer);
+    console.warn("[Desktop Notifications] Windows notification failed; check Focus Assist / Do Not Disturb and notification permissions:", error || "unknown error");
+  });
+  toast.on("click", () => openDesktopNotification(item));
+  toast.on("action", (_event, actionIndex) => {
+    if (actionIndex === 0) void performDesktopNotificationAction(item, "done");
+    else if (actionIndex === 1) void performDesktopNotificationAction(item, "snooze");
+    else if (actionIndex === 2) openDesktopNotification(item);
+  });
+  toast.show();
+}
+
+function showTestNativeNotification() {
+  showDesktopNotification({ kind: "test", title: "Companion test notification", body: "Windows native notifications are enabled.", url: "/dashboard" });
+}
+
+async function pollDesktopNotifications() {
+  if (!desktopIdToken || desktopPollInFlight || !Notification.isSupported()) return;
+  if (nikkiPaused || floatingManager?.paused || floatingManager?.dnd) return;
+  desktopPollInFlight = true;
+  try {
+    const response = await desktopApiRequest("/api/nikki/pending", { method: "GET" });
+    if (response.status === 401) {
+      desktopIdToken = null;
+      console.warn("[Desktop Notifications] Sign-in token expired; waiting for the Companion window to refresh it.");
+      return;
+    }
+    if (!response.ok) throw new Error(`Pending notification request returned HTTP ${response.status}`);
+    const result = await response.json();
+    const item = result?.data;
+    if (!item?.stableKey || !claimDesktopNotificationKey(String(item.stableKey))) return;
+
+    const nudge = {
+      id: item.id,
+      trigger: item.trigger || item.category || "general_checkin",
+      message: item.body,
+      pose: "speaking",
+      metadata: {
+        idempotencyKey: item.stableKey,
+        doneToken: item.doneToken,
+        snoozeToken: item.snoozeToken,
+        reminderId: item.reminderId,
+        uniqueKey: item.uniqueKey,
+        notificationId: item.notificationId,
+      },
+    };
+    if (floatingManager?.window && !floatingManager.window.isDestroyed()) {
+      floatingManager.window.webContents.send("companion:floating-nudge", nudge);
+      if (nikkiVisible && !floatingManager.paused && !floatingManager.dnd) floatingManager.showNudge(nudge);
+    }
+    showDesktopNotification(item);
+  } catch (error) {
+    const now = Date.now();
+    if (now - lastDesktopPollErrorAt > 5 * 60_000) {
+      console.warn("[Desktop Notifications] Poll failed; will retry:", error instanceof Error ? error.message : "unknown error");
+      lastDesktopPollErrorAt = now;
+    }
+  } finally {
+    desktopPollInFlight = false;
+  }
+}
+
+function startDesktopNotificationPolling() {
+  if (desktopPollTimer) clearInterval(desktopPollTimer);
+  desktopPollTimer = setInterval(() => void pollDesktopNotifications(), 60_000);
+  desktopPollTimer.unref?.();
+  void pollDesktopNotifications();
+}
 
 // ── Window creation ──────────────────────────────────────────────────────────
 
@@ -247,6 +423,7 @@ app.whenReady().then(async () => {
   }
 
   // Set up system tray
+  desktopNotificationStore = createDesktopNotificationStore();
   trayManager = new TrayManager({
     onOpen: () => showWindow(),
     onShowHideNikki: () => toggleNikki(),
@@ -257,6 +434,7 @@ app.whenReady().then(async () => {
     onToggleDnd: () => toggleDnd(),
     onToggleAllowFullscreen: () => toggleAllowFullscreen(),
     onToggleAutoLaunch: () => toggleAutoLaunch(),
+    onSendTestNotification: () => showTestNativeNotification(),
     onExit: () => exitApp(),
     getNikkiVisible: () => nikkiVisible,
     getNikkiPaused: () => nikkiPaused,
@@ -299,6 +477,7 @@ app.whenReady().then(async () => {
 
   // Register IPC handlers
   registerIPC();
+  startDesktopNotificationPolling();
 
   // On first run of the packaged app, enable Launch at Windows Startup by default
   if (app.isPackaged && floatingManager?.store && !floatingManager.store.get("autoLaunchInitialized", false)) {
@@ -506,6 +685,8 @@ function registerIPC() {
       !mainWindow.isDestroyed() &&
       event?.sender === mainWindow.webContents;
 
+    if (!isAuthenticated) desktopIdToken = null;
+
     if (trayManager) {
       trayManager.setAuthState(state); // { authenticated: boolean }
     }
@@ -516,6 +697,15 @@ function registerIPC() {
         floatingManager.setAuthenticated(isAuthenticated);
       }
     }
+  });
+
+  ipcMain.on("companion:auth-token", (event, token) => {
+    const isTrustedWindow =
+      (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) ||
+      (floatingManager?.window && !floatingManager.window.isDestroyed() && event.sender === floatingManager.window.webContents);
+    if (!isTrustedWindow) return;
+    desktopIdToken = typeof token === "string" && token.length > 0 ? token : null;
+    if (desktopIdToken) void pollDesktopNotifications();
   });
 
   // The renderer requests a window action.
@@ -577,46 +767,6 @@ function registerIPC() {
     }
     if (trayManager) trayManager.updateMenu();
   });
-
-function createNotificationIdempotencyStore() {
-  try {
-    const Store = require("electron-store");
-    return new Store({
-      name: "companion-notifications",
-      defaults: { shownKeys: {} },
-    });
-  } catch {
-    const data = { shownKeys: {} };
-    return {
-      get: (k, def) => (k in data ? data[k] : def),
-      set: (k, v) => {
-        data[k] = v;
-      },
-    };
-  }
-}
-
-const notificationStore = createNotificationIdempotencyStore();
-const NOTIFICATION_KEY_TTL_MS = 48 * 60 * 60 * 1000;
-
-function claimDesktopNotificationKey(key) {
-  if (!key) return true;
-  const now = Date.now();
-  const cutoff = now - NOTIFICATION_KEY_TTL_MS;
-  const raw = notificationStore.get("shownKeys", {}) || {};
-  const pruned = {};
-  for (const [k, ts] of Object.entries(raw)) {
-    if (typeof ts === "number" && ts >= cutoff) {
-      pruned[k] = ts;
-    }
-  }
-  if (pruned[key]) {
-    return false;
-  }
-  pruned[key] = now;
-  notificationStore.set("shownKeys", pruned);
-  return true;
-}
 
   ipcMain.on("companion:floating-nudge-forward", (_event, nudge) => {
     const dedupeKey = nudge && (nudge.idempotencyKey || nudge.id);

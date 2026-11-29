@@ -29,6 +29,7 @@ class TrayManager {
    * @param {() => void} [callbacks.onToggleDnd]
    * @param {() => void} [callbacks.onToggleAllowFullscreen]
    * @param {() => void} [callbacks.onToggleAutoLaunch]
+   * @param {() => void} [callbacks.onSendTestNotification]
    * @param {() => void} callbacks.onExit
    * @param {() => boolean} callbacks.getNikkiVisible
    * @param {() => boolean} callbacks.getNikkiPaused
@@ -159,6 +160,13 @@ class TrayManager {
           if (this.callbacks.onToggleAutoLaunch) {
             this.callbacks.onToggleAutoLaunch();
           }
+        },
+      },
+      {
+        label: "Send test notification",
+        click: () => {
+          console.log("[Tray] Clicked: Send test notification");
+          this.callbacks.onSendTestNotification?.();
         },
       },
       { type: "separator" },

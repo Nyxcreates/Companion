@@ -45,11 +45,14 @@ export async function createNotification(data: {
     actionUrl: data.actionUrl,
     actionLabel: data.actionLabel,
     metadata: data.metadata,
+    deliveryStatus: "sending",
   });
 
   // Await Web Push dispatch so serverless cron functions don't terminate
   // before web-push completes delivery.
-  await sendPushToUser(data.firebaseUid, {
+  let delivery: Awaited<ReturnType<typeof sendPushToUser>> | null = null;
+  try {
+    delivery = await sendPushToUser(data.firebaseUid, {
     title: data.title,
     body: data.body,
     url: data.actionUrl || "/dashboard",
@@ -57,9 +60,20 @@ export async function createNotification(data: {
     tag: `companion-${data.category}`,
     userTimezone: data.userTimezone,
     bypassQuietHours: data.bypassQuietHours,
-  }).catch((err) => {
+    });
+  } catch (err) {
     console.warn("[Companion Notification] Push dispatch error:", err);
-  });
+  }
+
+  const sent = Boolean(delivery?.success && delivery.sentCount > 0);
+  await NotificationModel.updateOne(
+    { _id: notif._id, deliveryStatus: "sending" },
+    { $set: {
+      deliveryStatus: sent ? "delivered" : "pending",
+      deliveryChannel: sent ? "push" : null,
+      deliveredAt: sent ? new Date() : null,
+    } }
+  );
 
   return notif;
 }
@@ -311,7 +325,7 @@ export async function snoozeNotification(
   const snoozedUntil = new Date(Date.now() + minutes * 60 * 1000);
   const doc = await NotificationModel.findOneAndUpdate(
     { _id: notificationId, firebaseUid },
-    { $set: { snoozedUntil } },
+    { $set: { snoozedUntil, deliveryStatus: "pending", deliveryChannel: null, deliveredAt: null } },
     { new: true }
   );
 

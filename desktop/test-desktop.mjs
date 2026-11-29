@@ -626,6 +626,29 @@ test("TrayManager supports Start with Windows toggle", () => {
   tm.destroy();
 });
 
+test("TrayManager exposes Send test notification", () => {
+  let sent = false;
+  const tm = new TrayManager({
+    onOpen: () => {}, onShowHideNikki: () => {}, onPause: () => {}, onResume: () => {}, onExit: () => {},
+    onSendTestNotification: () => { sent = true; },
+    getNikkiVisible: () => true, getNikkiPaused: () => false,
+  });
+  const item = tm.tray.menu.items.find((entry) => entry.label === "Send test notification");
+  assert(item, "Tray should provide Send test notification");
+  item.click();
+  assert(sent === true, "Test notification menu item should call its handler");
+  tm.destroy();
+});
+
+test("main process polls pending notifications through the shared Electron session", () => {
+  const source = require("fs").readFileSync(join(__dirname, "main.js"), "utf8");
+  assert(source.includes('session.fromPartition("persist:companion")'));
+  assert(source.includes("/api/nikki/pending"));
+  assert(source.includes("60_000"));
+  assert(source.includes('"companion:auth-token"'));
+  assert(source.includes('"Done"') && source.includes('"Snooze 15 min"') && source.includes('"Open"'));
+});
+
 test("Floating route has NO chat input and uses contextual reminder actions", () => {
   const fs = require("fs");
   const source = fs.readFileSync(

@@ -555,7 +555,7 @@ function markNudgeKeyShown(key: string): void {
 
   // ── Nudge Poller: fetch pending nudges when app opens and every 60s ────────
   const fetchPendingNudge = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || Boolean(window.companionDesktop)) return;
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
     try {
       if (sessionStorage.getItem("companion:desktop-paused") === "true") return;
@@ -584,7 +584,7 @@ function markNudgeKeyShown(key: string): void {
   }, [firebaseUser]);
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || Boolean(window.companionDesktop)) return;
     fetchPendingNudge();
 
     const interval = setInterval(fetchPendingNudge, 60_000);

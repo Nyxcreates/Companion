@@ -30,6 +30,11 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     });
   },
 
+  /** Send the short-lived Firebase ID token to the main process for authenticated polling. */
+  reportAuthToken: (token) => {
+    ipcRenderer.send("companion:auth-token", typeof token === "string" ? token : null);
+  },
+
   /**
    * Report online/offline connectivity to the main process.
    * @param {boolean} isOnline
