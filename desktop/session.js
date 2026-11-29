@@ -1,9 +1,8 @@
 /**
  * Companion Desktop — Session Watcher
  *
- * Monitors the renderer's Firebase auth state and connectivity.
+ * Monitors renderer connectivity.
  * Injects a small script into the renderer after navigation to:
- *   - Report auth state changes (login / logout / session expired)
  *   - Report online/offline connectivity changes
  *   - Listen for tray-driven Nikki visibility and pause commands
  *
@@ -41,125 +40,13 @@ class SessionWatcher {
   _injectWatchers() {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
 
-    const script = `
-      (function() {
-        // Guard: only inject once per page load
-        if (window.__companionDesktopWatchersInjected) return;
-        window.__companionDesktopWatchersInjected = true;
-
-        const desktop = window.companionDesktop;
-        if (!desktop) return;
-
-        // ── 1. Online / Offline ──────────────────────────────────────────
-        function reportOnline() {
-          desktop.reportOnlineStatus(navigator.onLine);
-        }
-        window.addEventListener('online', reportOnline);
-        window.addEventListener('offline', reportOnline);
-        reportOnline(); // initial report
-
-        // ── 2. Firebase Auth State ───────────────────────────────────────
-        // The Firebase auth object may not be ready immediately.
-        // Poll until we can subscribe to onAuthStateChanged.
-        let authUnsubscribe = null;
-        function trySubscribeAuth() {
-          try {
-            // Access the Firebase auth instance from the app's module scope.
-            // The Companion app exports firebaseAuth from @/lib/firebase/client.
-            // In the browser bundle, we can find it via the global Firebase app.
-            const apps = window.__FIREBASE_APPS__ || [];
-            if (typeof firebase !== 'undefined' && firebase.auth) {
-              const auth = firebase.auth();
-              authUnsubscribe = auth.onAuthStateChanged(function(user) {
-                desktop.reportAuthState({
-                  authenticated: !!user,
-                  uid: user ? user.uid : null,
-                });
-              });
-              return true;
-            }
-          } catch (e) {
-            // Not ready yet
-          }
-
-          // Alternative: check for the auth state via DOM observation.
-          // The app redirects to /login when not authenticated.
-          // We can detect auth by checking if we're on the login page.
-          try {
-            const isLoginPage = window.location.pathname === '/login' || window.location.pathname === '/signup';
-            desktop.reportAuthState({
-              authenticated: !isLoginPage,
-              uid: null,
-            });
-          } catch (e) {
-            // fallback
-          }
-
-          return false;
-        }
-
-        // Try immediately, then poll every 2 seconds for up to 30 seconds.
-        if (!trySubscribeAuth()) {
-          let attempts = 0;
-          const authPollInterval = setInterval(function() {
-            attempts++;
-            if (trySubscribeAuth() || attempts > 15) {
-              clearInterval(authPollInterval);
-            }
-          }, 2000);
-        }
-
-        // ── 3. Page navigation auth detection ────────────────────────────
-        // For SPA navigation, also observe URL changes.
-        let lastPathname = window.location.pathname;
-        const pathObserver = new MutationObserver(function() {
-          if (window.location.pathname !== lastPathname) {
-            lastPathname = window.location.pathname;
-            const isLoginPage = lastPathname === '/login' || lastPathname === '/signup';
-            desktop.reportAuthState({
-              authenticated: !isLoginPage,
-              uid: null,
-            });
-          }
-        });
-        pathObserver.observe(document.body, { childList: true, subtree: true });
-
-        // ── 4. Tray commands → Nikki overlay ─────────────────────────────
-        if (desktop.onNikkiVisibility) {
-          desktop.onNikkiVisibility(function(visible) {
-            // Dispatch a custom event that NikkiProactivePresence can listen to.
-            window.dispatchEvent(new CustomEvent('companion:desktop-nikki-visibility', {
-              detail: { visible: visible }
-            }));
-          });
-        }
-
-        if (desktop.onNikkiPause) {
-          desktop.onNikkiPause(function(paused) {
-            window.dispatchEvent(new CustomEvent('companion:desktop-nikki-pause', {
-              detail: { paused: paused }
-            }));
-          });
-        }
-
-        // ── 5. Session expiry detection ──────────────────────────────────
-        // Listen for 401 responses that indicate session expiry.
-        const originalFetch = window.fetch;
-        window.fetch = function() {
-          return originalFetch.apply(this, arguments).then(function(response) {
-            if (response.status === 401) {
-              desktop.reportAuthState({ authenticated: false, uid: null });
-            }
-            return response;
-          });
-        };
-
-        console.log('[Companion Desktop] Session watchers initialized.');
-      })();
-    `;
+    // Firebase AuthContext and DesktopBridge are the source of truth for auth.
+    // A generic API 401 can mean a permission or backend problem and must never
+    // be interpreted here as a Firebase sign-out. Keep only connectivity sync.
+    const script = "(function() { if (window.__companionDesktopOnlineWatcher) return; window.__companionDesktopOnlineWatcher = true; const desktop = window.companionDesktop; if (!desktop) return; const reportOnline = () => desktop.reportOnlineStatus(navigator.onLine); window.addEventListener('online', reportOnline); window.addEventListener('offline', reportOnline); reportOnline(); })();";
 
     this.mainWindow.webContents.executeJavaScript(script).catch(() => {
-      // May fail if page is navigating — safe to ignore.
+      // The page may be navigating; DesktopBridge installs the same listener.
     });
   }
 

@@ -8,25 +8,24 @@
  * a short contextual reminder or check-in, and relevant action buttons.
  *
  * Does NOT contain any chat input, message composer, or conversation history.
- * Clicking "Talk to Nikki" creates a NEW conversation in the main Companion app.
+ * "Talk to Nikki" opens the existing full Companion chat in the main window.
  *
  * Electron requirements met:
  *  - No window.open / popup requirement (uses companionDesktop.openMainConversation IPC).
  *  - localStorage usage is guarded for Electron's sandboxed context.
  *  - CSS background is set transparent intentionally via inline style (not CSS class).
- *  - Falls back to an opaque "Nikki is loading…" card until auth resolves.
- *  - Shows a "Sign in" prompt if the user is not authenticated.
+ *  - Keeps Nikki visible while auth resolves and opens the existing login page only on request.
  */
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { MessageCircle, Minimize2, Maximize2, X, Move, Clock, Check, WifiOff, LogIn } from "lucide-react";
+import { MessageCircle, Clock, Check, X } from "lucide-react";
 import { CompanionCharacter, type CompanionPose } from "@/components/character/CompanionCharacter";
 import { useAuth } from "@/context/AuthContext";
 import { authFetch } from "@/lib/api/authFetch";
 import type { FloatingNudgePayload, FloatingOverlayState } from "@/types/desktop";
 
-const AUTO_COLLAPSE_MS = 90_000;
+const AUTO_COLLAPSE_MS = 25_000;
 const NUDGE_POLL_MS = 45_000;
 
 type ReminderKind = "sleep" | "timetable" | "overdue_goal" | "study" | "hobby" | "upcoming" | "checkin";
@@ -152,6 +151,7 @@ export default function FloatingNikkiPage() {
     authenticated: true,
   });
   const [isHovered, setIsHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [isActing, setIsActing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -210,7 +210,7 @@ export default function FloatingNikkiPage() {
     observer.observe(root);
     requestAnimationFrame(resize);
     return () => observer.disconnect();
-  }, [authLoading, firebaseUser, nudge, overlayState.minimized, isHovered, actionError]);
+  }, [authLoading, firebaseUser, nudge, menuOpen, overlayState.minimized, isHovered, actionError]);
 
   // Report auth state directly from floating window so it works even if main window is closed
   useEffect(() => {
@@ -230,14 +230,20 @@ export default function FloatingNikkiPage() {
       try {
         const token = await firebaseUser.getIdToken(forceRefresh);
         if (active) window.companionDesktop?.reportAuthToken?.(token);
-      } catch {
+      } catch (error) {
+        const code = (error as { code?: string })?.code || "unknown";
+        console.warn("[Companion Desktop] Floating Nikki token refresh failed.", code);
         if (active) window.companionDesktop?.reportAuthToken?.(null);
       }
     };
     void refreshToken();
+    const unsubscribeRefreshRequest = window.companionDesktop?.onAuthTokenRefreshRequest?.(() => {
+      void refreshToken(true);
+    });
     const refreshTimer = setInterval(() => void refreshToken(true), 45 * 60_000);
     return () => {
       active = false;
+      unsubscribeRefreshRequest?.();
       clearInterval(refreshTimer);
     };
   }, [firebaseUser, authLoading]);
@@ -499,42 +505,23 @@ export default function FloatingNikkiPage() {
       try {
         if (!firebaseUser) {
           if (window.companionDesktop?.openMainConversation) {
-            const result = await window.companionDesktop.openMainConversation({ nudgeId: nudge?.id });
+            const result = await window.companionDesktop.openMainConversation({ loginRequired: true });
             if (!result?.ok) throw new Error(result?.error || "Companion could not be opened.");
           } else {
-            window.open("/dashboard", "_blank");
+            window.open("/login", "_blank");
           }
           setNudge(null);
+          setMenuOpen(false);
           return;
         }
 
-        let conversationId: string | undefined;
-        try {
-          const res = await authFetch("/api/nikki/nudge/action", {
-            method: "POST",
-            body: JSON.stringify({
-              action: "talk",
-              nudgeId: nudge?.id || undefined,
-              trigger: nudge?.trigger || "general_checkin",
-              message: nudge?.message || undefined,
-              metadata: nudge?.metadata || {},
-              timezone: getTimezone(),
-            }),
-          });
-          const json = await res.json().catch(() => ({}));
-          if (res.ok && json?.data?.conversationId) {
-            conversationId = json.data.conversationId as string;
-          }
-        } catch {
-          // Fall back to opening the existing Companion chat page directly
-        }
-
-        setNudge(null);
+        const conversationId = typeof nudge?.metadata?.conversationId === "string"
+          ? nudge.metadata.conversationId
+          : undefined;
 
         if (window.companionDesktop?.openMainConversation) {
           const result = await window.companionDesktop.openMainConversation({
-            conversationId: conversationId || undefined,
-            nudgeId: nudge?.id,
+            conversationId,
           });
           if (!result?.ok) throw new Error(result?.error || "Companion could not be opened.");
         } else {
@@ -543,6 +530,8 @@ export default function FloatingNikkiPage() {
             : "/dashboard";
           window.open(target, "_blank");
         }
+        setNudge(null);
+        setMenuOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Couldn't open Companion. Try Open Companion from the tray.");
       } finally {
@@ -592,6 +581,7 @@ export default function FloatingNikkiPage() {
         }
         lastSeenNudgeIdRef.current = null;
         setNudge(null);
+        setMenuOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Snooze failed — check connection.");
       } finally {
@@ -624,6 +614,7 @@ export default function FloatingNikkiPage() {
         if (!response.ok) throw new Error("Could not acknowledge reminder.");
         clearLocalSnoozeTimer();
         setNudge(null);
+        setMenuOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Could not acknowledge reminder.");
       } finally {
@@ -638,56 +629,29 @@ export default function FloatingNikkiPage() {
       e.stopPropagation();
       if (isActing) return;
       console.info(`[Nikki UI] button click: ${actionType}`);
-      clearLocalSnoozeTimer();
       setIsActing(true);
       setActionError(null);
       const activeNudge = nudge;
-      setNudge(null);
       try {
-        if (firebaseUser) {
-          await authFetch("/api/nikki/nudge/action", {
-            method: "POST",
-            body: JSON.stringify({
-              action: actionType,
-              nudgeId: activeNudge?.id || undefined,
-              trigger: activeNudge?.trigger || "timetable_unstarted",
-              metadata: activeNudge?.metadata || {},
-              timezone: getTimezone(),
-            }),
-          });
-        }
-      } catch {
-        setActionError("Action failed — check connection.");
+        if (!firebaseUser) throw new Error("Sign in to update this reminder.");
+        const response = await authFetch("/api/nikki/nudge/action", {
+          method: "POST",
+          body: JSON.stringify({
+            action: actionType,
+            nudgeId: activeNudge?.id || undefined,
+            trigger: activeNudge?.trigger || "timetable_unstarted",
+            metadata: activeNudge?.metadata || {},
+            timezone: getTimezone(),
+          }),
+        });
+        if (!response.ok) throw new Error("Action failed.");
+        clearLocalSnoozeTimer();
+        setNudge(null);
+        setMenuOpen(false);
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Action failed.");
       } finally {
         setIsActing(false);
-      }
-    },
-    [firebaseUser, isActing, nudge]
-  );
-
-  const handleDismiss = useCallback(
-    async (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (isActing) return;
-      console.info("[Nikki UI] button click: Maybe later / close bubble");
-      clearLocalSnoozeTimer();
-      const id = nudge?.id;
-      const trigger = nudge?.trigger;
-      setNudge(null);
-      try {
-        if (firebaseUser) {
-          await authFetch("/api/nikki/nudge/action", {
-            method: "POST",
-            body: JSON.stringify({
-              action: "dismiss",
-              nudgeId: id || undefined,
-              trigger: trigger || "general_checkin",
-              timezone: getTimezone(),
-            }),
-          });
-        }
-      } catch {
-        // best-effort
       }
     },
     [firebaseUser, isActing, nudge]
@@ -698,41 +662,21 @@ export default function FloatingNikkiPage() {
       dragMovedRef.current = false;
       return;
     }
-    console.info("[Nikki UI] avatar click: toggle bubble");
+    console.info("[Nikki UI] avatar click: toggle interaction menu");
     if (overlayState.minimized) {
       setOverlayState((prev) => ({ ...prev, minimized: false }));
       window.companionDesktop?.setFloatingMinimized(false);
       return;
     }
-    if (!nudge) {
-      setActionError(null);
-      setNudge({
-        id: "",
-        trigger: "general_checkin",
-        message: firebaseUser
-          ? "Heyyy, how have you been? Want to check in or open a chat?"
-          : "Sign in to Companion to connect Nikki with your day.",
-        pose: "wave",
-      });
-    }
-  }, [firebaseUser, nudge, overlayState.minimized]);
-
-  const handleToggleMinimize = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      console.info("[Nikki UI] button click: minimize/expand");
-      const next = !overlayState.minimized;
-      setOverlayState((prev) => ({ ...prev, minimized: next }));
-      window.companionDesktop?.setFloatingMinimized(next);
-      if (next) setNudge(null);
-    },
-    [overlayState.minimized]
-  );
+    setActionError(null);
+    setMenuOpen((open) => !open);
+  }, [overlayState.minimized]);
 
   const handleHideToTray = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    console.info("[Nikki UI] button click: close Nikki bubble");
+    console.info("[Nikki UI] button click: hide to system tray");
     setNudge(null);
+    setMenuOpen(false);
     window.companionDesktop?.hideFloatingNikki();
   }, []);
 
@@ -759,446 +703,109 @@ export default function FloatingNikkiPage() {
     `}</style>
   );
 
-  // Loading state: transparent background with Nikki's avatar + small loading bubble
-  if (authLoading) {
-    return (
-      <div
-        ref={floatingRootRef}
-        className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
-        style={{ background: "transparent" }}
-      >
-        {floatingTransparencyStyle}
-        <div
-          onMouseEnter={handleMouseEnterInteractive}
-          onMouseLeave={handleMouseLeaveInteractive}
-          className="pointer-events-auto relative z-20 mb-2 flex items-center gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md"
-        >
-          <span className="h-2 w-2 animate-pulse rounded-full bg-violet-400" />
-          <span className="text-white/85">Nikki is loading…</span>
-        </div>
-        <div
-          onMouseEnter={handleMouseEnterInteractive}
-          onMouseLeave={handleMouseLeaveInteractive}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onClick={handleAvatarClick}
-          className="pointer-events-auto relative z-10 cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
-        >
-          <CompanionCharacter pose="idle" className="h-24 w-24" />
-        </div>
-      </div>
-    );
-  }
-
-  // Not signed in: render Nikki's avatar + small "Open Companion to sign in" bubble
-  if (!firebaseUser) {
-    return (
-      <div
-        ref={floatingRootRef}
-        className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
-        style={{ background: "transparent" }}
-      >
-        {floatingTransparencyStyle}
-        <div
-          onMouseEnter={handleMouseEnterInteractive}
-          onMouseLeave={handleMouseLeaveInteractive}
-          className="pointer-events-auto relative z-20 mb-2 flex flex-col items-end gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-3 text-sm text-white shadow-2xl backdrop-blur-md"
-        >
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-violet-400" />
-            <span className="text-[12.5px] text-white/90">Open Companion to sign in</span>
-          </div>
-          <button
-            type="button"
-            disabled={isActing}
-            onClick={(e) => void handleTalkToNikki(e)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-500 px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-violet-400"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            Open Companion
-          </button>
-        </div>
-        <div
-          onMouseEnter={handleMouseEnterInteractive}
-          onMouseLeave={handleMouseLeaveInteractive}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onClick={handleAvatarClick}
-          className="pointer-events-auto relative z-10 cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
-        >
-          <CompanionCharacter pose="wave" className="h-24 w-24" />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       ref={floatingRootRef}
-      className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
+      className="relative inline-flex h-fit w-fit max-w-[340px] flex-col items-end gap-1.5 p-2 select-none pointer-events-none"
       style={{ background: "transparent" }}
     >
       {floatingTransparencyStyle}
-      {/* Compact Contextual Reminder / Check-in Card (NO chat input or history) */}
-      <AnimatePresence>
-        {nudge && !overlayState.minimized && (
+
+      <AnimatePresence initial={false}>
+        {menuOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 10, scale: 0.94 }}
+            initial={{ opacity: 0, y: 5, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.94 }}
-            onMouseEnter={handleMouseEnterInteractive}
-            onMouseLeave={handleMouseLeaveInteractive}
-            className="pointer-events-auto relative z-20 mb-2 w-[288px] rounded-2xl border border-white/15 bg-[#14132a]/95 p-3.5 text-sm text-white shadow-2xl backdrop-blur-md"
+            exit={{ opacity: 0, y: 4, scale: 0.97 }}
+            className="pointer-events-auto relative z-30 flex w-40 flex-col gap-1 rounded-2xl border border-white/15 bg-slate-950/90 p-1.5 text-white shadow-xl backdrop-blur-md"
+            aria-label="Nikki actions"
           >
-            <div className="flex items-start justify-between gap-2">
-              <p className="text-[13px] leading-snug text-white/95">{nudge.message}</p>
-              <button
-                type="button"
-                aria-label="Dismiss reminder"
-                onClick={handleDismiss}
-                className="shrink-0 rounded-full p-1 text-white/50 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {actionError && (
-              <p className="mt-1.5 text-[11px] text-rose-300">{actionError}</p>
+            <button
+              type="button"
+              disabled={isActing}
+              onClick={handleTalkToNikki}
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-violet-300" />
+              Talk to Nikki
+            </button>
+            {nudge && (
+              <>
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={(e) => handleSnooze(e, 25)}
+                  className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+                >
+                  <Clock className="h-3.5 w-3.5 text-sky-300" />
+                  Snooze 25 min
+                </button>
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={(e) => reminderKind === "timetable"
+                    ? handleTimetableAction(e, "done")
+                    : handleAcknowledge(e)}
+                  className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
+                  Done
+                </button>
+              </>
             )}
-
-            {/* Contextual Action Buttons */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-              {reminderKind === "sleep" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3 text-indigo-300" />
-                    Snooze 25 min
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleAcknowledge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    I&apos;m going to sleep
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Talk to Nikki
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "timetable" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleTimetableAction(e, "start")}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    I&apos;m doing it now
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Remind me in 25 min
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Remind me in 25 min
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleTimetableAction(e, "done")}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    Done already
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleTimetableAction(e, "skip")}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/75 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    Skip today
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "overdue_goal" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Work on it now
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Remind me later
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleDismiss}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/75 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    Not today
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "study" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleAcknowledge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    Start studying
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Snooze
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Talk to Nikki
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "hobby" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleAcknowledge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    Let&apos;s do it
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Remind me later
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Talk to Nikki
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "upcoming" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleAcknowledge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    I&apos;m ready
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Snooze
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Talk to Nikki
-                  </button>
-                </>
-              )}
-
-              {reminderKind === "checkin" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleAcknowledge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    <Check className="h-3 w-3" />
-                    Done
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 25)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Snooze 25 min
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleTalkToNikki}
-                    className="inline-flex items-center gap-1 rounded-xl bg-violet-500 px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-violet-400 disabled:opacity-50"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Talk to Nikki
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isActing}
-                    onClick={handleDismiss}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/80 transition hover:bg-white/20 disabled:opacity-50"
-                  >
-                    Maybe later
-                  </button>
-                </>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={handleHideToTray}
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-white/75 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+              Hide
+            </button>
+            {actionError && (
+              <p role="alert" className="px-2.5 pb-1 text-[10px] leading-snug text-rose-300">
+                {actionError}
+              </p>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Floating Nikki Avatar + Hover Controls */}
-      <div
-        onMouseEnter={handleMouseEnterInteractive}
-        onMouseLeave={handleMouseLeaveInteractive}
-        onClick={handleAvatarClick}
-        className="group pointer-events-auto relative z-10 flex flex-col items-center"
-      >
-        {/* Subtle hover control bar (no-drag so all buttons remain clickable) */}
-        <div
-          className={`mb-1 flex items-center gap-1 rounded-full border border-white/15 bg-[#14132a]/90 px-2 py-0.5 shadow-lg backdrop-blur-md transition-opacity duration-150 ${
-            isHovered ? "opacity-100" : "pointer-events-none opacity-0"
-          }`}
-        >
-          <span className="px-1 text-white/50" title="Drag to move Nikki">
-            <Move className="h-3 w-3" />
-          </span>
-          {actionError && <span role="alert" className="max-w-48 px-1 text-[10px] text-rose-300">{actionError}</span>}
-          {!isOnline && (
-            <span className="px-1 text-amber-300" title="Offline — waiting to reconnect">
-              <WifiOff className="h-3 w-3" />
-            </span>
+      <div className="flex items-end gap-2">
+        <AnimatePresence initial={false}>
+          {nudge && !overlayState.minimized && (
+            <motion.div
+              initial={{ opacity: 0, x: 8, scale: 0.97 }}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 6, scale: 0.97 }}
+              onMouseEnter={handleMouseEnterInteractive}
+              onMouseLeave={handleMouseLeaveInteractive}
+              className="pointer-events-auto mb-1 max-w-[190px] rounded-xl border border-white/15 bg-slate-950/90 px-3 py-2 text-[11px] leading-snug text-white shadow-lg backdrop-blur-md"
+            >
+              {nudge.message}
+            </motion.div>
           )}
-          <button
-            type="button"
-            onClick={handleTalkToNikki}
-            title="Talk to Nikki (open Companion chat)"
-            className="inline-flex items-center gap-1 rounded-full bg-violet-500/80 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-violet-500"
-          >
-            <MessageCircle className="h-2.5 w-2.5" />
-            Talk
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleMinimize}
-            title={overlayState.minimized ? "Expand Nikki" : "Minimize Nikki"}
-            className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white"
-          >
-            {overlayState.minimized ? (
-              <Maximize2 className="h-3 w-3" />
-            ) : (
-              <Minimize2 className="h-3 w-3" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={handleHideToTray}
-            title="Minimize Nikki to system tray"
-            className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-rose-300"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
+        </AnimatePresence>
 
-        {/* The avatar is the only draggable surface; renderer pointer events move it via IPC. */}
-        {overlayState.minimized ? (
+        <div
+          onMouseEnter={handleMouseEnterInteractive}
+          onMouseLeave={handleMouseLeaveInteractive}
+          className="pointer-events-auto relative z-10 flex flex-col items-center"
+        >
           <div
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="flex h-12 w-12 cursor-grab items-center justify-center rounded-full border border-violet-400/40 bg-[#161533]/90 shadow-lg backdrop-blur-md active:cursor-grabbing"
-          >
-            <CompanionCharacter pose="idle" className="h-10 w-10" />
-          </div>
-        ) : (
-          <div
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            className="relative cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
+            onClick={handleAvatarClick}
+            title="Click Nikki for actions; drag to move"
+            className="relative cursor-grab drop-shadow-[0_5px_14px_rgba(124,92,255,0.32)] active:cursor-grabbing"
           >
             <CompanionCharacter pose={currentPose} className="h-24 w-24" />
           </div>
-        )}
+          {!isOnline && (
+            <span className="sr-only">Offline; waiting to reconnect</span>
+          )}
+        </div>
       </div>
     </div>
   );

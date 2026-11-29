@@ -33,6 +33,8 @@ export interface CompanionDesktopAPI {
   reportAuthState: (state: { authenticated: boolean; uid?: string | null }) => void;
   /** Supply a short-lived Firebase ID token for authenticated main-process polling. */
   reportAuthToken?: (token: string | null) => void;
+  /** Refresh Firebase's ID token when the main process reports an API 401. */
+  onAuthTokenRefreshRequest?: (callback: () => void) => () => void;
 
   /** Report online/offline connectivity. */
   reportOnlineStatus: (isOnline: boolean) => void;
@@ -67,7 +69,7 @@ export interface CompanionDesktopAPI {
   releaseFloatingReminder?: (key: string) => void;
 
   /** Open the main Companion conversation window (optionally focused on a new conversation or nudge). */
-  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; focusOnly?: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; loginRequired?: boolean }) => Promise<{ ok: boolean; error?: string }>;
 
   /** Read desktop-specific settings (autoLaunch, floatingVisible, longSessionEnabled, longSessionIntervalMinutes). */
   getDesktopSettings?: () => Promise<{

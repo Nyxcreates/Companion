@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
+import { browserLocalPersistence, onAuthStateChanged, setPersistence, type User } from "firebase/auth";
 import { firebaseAuth, isFirebaseConfigured } from "@/lib/firebase/client";
 import { signOutUser } from "@/lib/firebase/auth";
 import { authFetch } from "@/lib/api/authFetch";
@@ -24,26 +24,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
+    const auth = firebaseAuth;
 
-    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
-      setFirebaseUser(user);
-      setLoading(false);
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
 
-      if (user) {
-        // Ensures a bare MongoDB profile exists for this Firebase UID and syncs
-        // the browser's IANA timezone if not yet saved.
-        let browserTz: string | undefined;
-        try {
-          browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-        } catch {}
-        authFetch("/api/auth/sync", {
-          method: "POST",
-          body: JSON.stringify({ timezone: browserTz }),
-        }).catch(() => {});
-      }
-    });
+    const subscribeToAuth = () => {
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(auth, (user) => {
+        setFirebaseUser(user);
+        setLoading(false);
 
-    return () => unsubscribe();
+        if (user) {
+          // Ensures a bare MongoDB profile exists for this Firebase UID and syncs
+          // the browser's IANA timezone if not yet saved.
+          let browserTz: string | undefined;
+          try {
+            browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          } catch {}
+          authFetch("/api/auth/sync", {
+            method: "POST",
+            body: JSON.stringify({ timezone: browserTz }),
+          }).catch(() => {});
+        }
+      });
+    };
+
+    // Use a durable Firebase browser-local session in Electron's persistent
+    // Companion partition. setPersistence migrates any existing Firebase user
+    // before the auth observer runs, and stores no password in app code.
+    setPersistence(auth, browserLocalPersistence)
+      .catch((error) => {
+        const code = (error as { code?: string })?.code || "unknown";
+        console.warn("[Companion Auth] Could not set browser-local persistence; keeping Firebase's current persistence.", code);
+      })
+      .finally(subscribeToAuth);
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
 
   return (

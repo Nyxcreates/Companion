@@ -25,8 +25,8 @@ export function getAdminAuth(): Auth {
   return getAuth(getAdminApp());
 }
 
-/** Verifies a Firebase ID token sent from the client. Throws if invalid/expired. */
+/** Verifies a Firebase ID token and rejects disabled users or revoked sessions. */
 export async function verifyIdToken(idToken: string) {
   const adminAuth = getAdminAuth();
-  return adminAuth.verifyIdToken(idToken);
+  return adminAuth.verifyIdToken(idToken, true);
 }

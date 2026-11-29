@@ -155,6 +155,7 @@ let localSessionMonitor = null;
 let desktopIdToken = null;
 let desktopPollTimer = null;
 let desktopPollInFlight = false;
+let desktopPollRetryAfterFlight = false;
 let desktopNotificationStore = null;
 let lastDesktopPollErrorAt = 0;
 
@@ -199,13 +200,31 @@ function authHeaders(extra = {}) {
   return { ...extra, ...(desktopIdToken ? { Authorization: `Bearer ${desktopIdToken}` } : {}) };
 }
 
+let lastAuthTokenRefreshRequestAt = 0;
+function requestDesktopAuthTokenRefresh() {
+  const now = Date.now();
+  if (now - lastAuthTokenRefreshRequestAt < 3000) return;
+  lastAuthTokenRefreshRequestAt = now;
+  for (const window of [mainWindow, floatingManager?.window]) {
+    if (window && !window.isDestroyed()) {
+      window.webContents.send("companion:refresh-auth-token");
+    }
+  }
+}
+
 async function desktopApiRequest(route, options = {}) {
   const companionSession = session.fromPartition("persist:companion");
-  return companionSession.fetch(`${COMPANION_URL.replace(/\/$/, "")}${route}`, {
+  const response = await companionSession.fetch(`${COMPANION_URL.replace(/\/$/, "")}${route}`, {
     credentials: "include",
     ...options,
     headers: authHeaders(options.headers || {}),
   });
+  if (response.status === 401) {
+    desktopIdToken = null;
+    log("AUTH", "Protected API rejected the desktop token; requesting a forced Firebase refresh.", route);
+    requestDesktopAuthTokenRefresh();
+  }
+  return response;
 }
 
 async function performDesktopNotificationAction(item, action) {
@@ -329,8 +348,7 @@ async function pollDesktopNotifications() {
   try {
     const response = await desktopApiRequest("/api/nikki/pending", { method: "GET" });
     if (response.status === 401) {
-      desktopIdToken = null;
-      console.warn("[Desktop Notifications] Sign-in token expired; waiting for the Companion window to refresh it.");
+      console.warn("[Desktop Notifications] Pending request rejected; retrying after Firebase token refresh.");
       return;
     }
     if (!response.ok) throw new Error(`Pending notification request returned HTTP ${response.status}`);
@@ -365,6 +383,10 @@ async function pollDesktopNotifications() {
     }
   } finally {
     desktopPollInFlight = false;
+    if (desktopPollRetryAfterFlight) {
+      desktopPollRetryAfterFlight = false;
+      void pollDesktopNotifications();
+    }
   }
 }
 
@@ -761,7 +783,7 @@ function toggleAutoLaunch() {
 // ── IPC handlers ─────────────────────────────────────────────────────────────
 
 function registerIPC() {
-  // The renderer reports auth state changes (login / logout / session expired).
+  // Firebase AuthContext reports the authoritative signed-in / signed-out state.
   ipcMain.on("companion:auth-state", (event, state) => {
     const isAuthenticated = Boolean(state?.authenticated);
     const fromMain =
@@ -789,7 +811,10 @@ function registerIPC() {
       (floatingManager?.window && !floatingManager.window.isDestroyed() && event.sender === floatingManager.window.webContents);
     if (!isTrustedWindow) return;
     desktopIdToken = typeof token === "string" && token.length > 0 ? token : null;
-    if (desktopIdToken) void pollDesktopNotifications();
+    if (desktopIdToken) {
+      if (desktopPollInFlight) desktopPollRetryAfterFlight = true;
+      else void pollDesktopNotifications();
+    }
   });
 
   // The renderer requests a window action.
@@ -925,7 +950,11 @@ function registerIPC() {
       const conversationId = payload?.conversationId;
       const currentUrl = mainWindow.webContents.getURL() || "";
       const base = COMPANION_URL.replace(/\/$/, "");
-      const targetUrl = conversationId ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}` : `${base}/dashboard`;
+      const targetUrl = payload?.loginRequired
+        ? `${base}/login`
+        : conversationId
+          ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}`
+          : `${base}/dashboard`;
       if (currentUrl !== targetUrl) {
         if (pendingMainNavigation?.url === targetUrl) {
           await pendingMainNavigation.promise;

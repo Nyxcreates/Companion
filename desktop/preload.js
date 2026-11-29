@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     ipcRenderer.send("companion:auth-token", typeof token === "string" ? token : null);
   },
 
+  /** Listen for a main-process request to immediately refresh Firebase's ID token. */
+  onAuthTokenRefreshRequest: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("companion:refresh-auth-token", handler);
+    return () => ipcRenderer.removeListener("companion:refresh-auth-token", handler);
+  },
+
   /**
    * Report online/offline connectivity to the main process.
    * @param {boolean} isOnline
@@ -132,11 +139,11 @@ contextBridge.exposeInMainWorld("companionDesktop", {
   openMainConversation: (payload) => {
     const normalized =
       typeof payload === "string"
-        ? { nudgeId: payload, conversationId: null, focusOnly: false }
+        ? { nudgeId: payload, conversationId: null, loginRequired: false }
         : {
             conversationId: typeof payload?.conversationId === "string" ? payload.conversationId : null,
             nudgeId: typeof payload?.nudgeId === "string" ? payload.nudgeId : null,
-            focusOnly: Boolean(payload?.focusOnly),
+            loginRequired: Boolean(payload?.loginRequired),
           };
     return ipcRenderer.invoke("companion:open-conversation", normalized);
   },

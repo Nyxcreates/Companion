@@ -12,18 +12,15 @@ REM ============================================================
 REM Clear the ELECTRON_RUN_AS_NODE variable if it was set by another tool
 set "ELECTRON_RUN_AS_NODE="
 
-REM Kill any stale Electron instances first (optional safety)
-taskkill /IM electron.exe /F >nul 2>&1
-timeout /t 1 /nobreak >nul
-
-REM Auto-detect URL: prefer local dev server, fall back to production
-set "COMPANION_URL=https://companion-app-pi-seven.vercel.app"
-curl -s --max-time 2 http://localhost:3000/api/health >nul 2>&1
-if %errorlevel% == 0 (
-  set "COMPANION_URL=http://localhost:3000"
-  echo [Nikki] Using local server: http://localhost:3000
-) else (
-  echo [Nikki] Using production: https://companion-app-pi-seven.vercel.app
+REM Auto-detect local dev server unless an explicit Companion URL was supplied
+if not defined COMPANION_URL (
+  curl -s --max-time 2 http://localhost:3000/api/health >nul 2>&1
+  if %errorlevel% == 0 (
+    set "COMPANION_URL=http://localhost:3000"
+    echo [Nikki] Using local server: http://localhost:3000
+  ) else (
+    echo [Nikki] Using the configured Companion production URL
+  )
 )
 
 echo.

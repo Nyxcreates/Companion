@@ -44,6 +44,9 @@ export async function requireAuthenticatedUser(request: NextRequest): Promise<Ve
     console.error("[Companion] Firebase token verification failed:", error);
 
     const message = error instanceof Error ? error.message : String(error);
+    const code = typeof (error as { code?: unknown })?.code === "string"
+      ? (error as { code: string }).code
+      : "";
 
     // Server misconfiguration (missing env vars) — safe to surface
     // exactly, since it only names variables, never values.
@@ -65,8 +68,41 @@ export async function requireAuthenticatedUser(request: NextRequest): Promise<Ve
       );
     }
 
-    // Otherwise: a genuinely invalid/expired token — the normal,
-    // expected case a user should just re-sign-in for.
-    throw new ApiAuthError("Your session is invalid or expired. Please sign in again.", 401, "UNAUTHORIZED");
+    // The token audience is the Firebase project ID. A deployment pointed at
+    // a different Admin project is a server configuration issue, not a bad
+    // password or expired user session.
+    if (/incorrect ["'](?:aud|iss)["']/i.test(message)) {
+      throw new ApiAuthError("Firebase client and Admin project configuration do not match.", 500, "FIREBASE_PROJECT_MISMATCH");
+    }
+
+    const normalizedCode = code.toLowerCase();
+    const isTemporaryVerificationFailure =
+      normalizedCode === "app/network-error" ||
+      normalizedCode === "auth/network-request-failed" ||
+      normalizedCode === "auth/internal-error" ||
+      /network|eacces|econnreset|econnrefused|enotfound|etimedout|socket|temporar/i.test(message);
+    if (isTemporaryVerificationFailure) {
+      throw new ApiAuthError("Firebase could not verify this session right now. Please retry shortly.", 503, "AUTH_VERIFICATION_UNAVAILABLE");
+    }
+
+    if (normalizedCode === "auth/insufficient-permission" || normalizedCode === "auth/invalid-credential") {
+      throw new ApiAuthError("Firebase Admin credentials cannot verify users in this project.", 500, "ADMIN_CREDENTIALS_INVALID");
+    }
+
+    const isInvalidToken = new Set([
+      "auth/argument-error",
+      "auth/id-token-expired",
+      "auth/id-token-revoked",
+      "auth/invalid-id-token",
+      "auth/user-disabled",
+      "auth/user-not-found",
+    ]).has(normalizedCode);
+    if (isInvalidToken) {
+      throw new ApiAuthError("Your Firebase session is invalid or expired. Please sign in again.", 401, "UNAUTHORIZED");
+    }
+
+    // Unknown verification failures are server-side failures. Returning 401
+    // here makes clients sign users out for outages or Admin SDK regressions.
+    throw new ApiAuthError("Firebase could not verify this session right now. Please retry shortly.", 503, "AUTH_VERIFICATION_UNAVAILABLE");
   }
 }

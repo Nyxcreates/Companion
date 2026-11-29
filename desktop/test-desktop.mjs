@@ -701,7 +701,7 @@ test("Tray menu exposes Open log file", () => {
   tm.destroy();
 });
 
-test("Floating route has NO chat input and uses contextual reminder actions", () => {
+test("Floating route has no chat input and exposes avatar-contextual reminder actions", () => {
   const fs = require("fs");
   const source = fs.readFileSync(
     join(__dirname, "..", "src", "app", "desktop", "floating", "page.tsx"),
@@ -711,11 +711,25 @@ test("Floating route has NO chat input and uses contextual reminder actions", ()
   assert(!source.includes("<textarea"), "Must NOT render a message composer textarea");
   assert(source.includes("/api/nikki/nudge/action"), "Should post reminder actions to /api/nikki/nudge/action");
   assert(source.includes("/api/nikki/nudge?evaluate=1"), "Should poll /api/nikki/nudge?evaluate=1 for proactive reminders");
-  assert(source.includes("Talk to Nikki"), "Should render Talk to Nikki action button");
-  assert(source.includes("I&apos;m going to sleep"), "Should render sleep acknowledgement button");
-  assert(source.includes("Start studying"), "Should render study action button");
-  assert(source.includes("Let&apos;s do it"), "Should render hobby action button");
-  assert(source.includes("Maybe later"), "Should render check-in dismiss button");
+  assert(source.includes("handleAvatarClick"), "Avatar click should toggle the interaction menu");
+  assert(source.includes("Talk to Nikki"), "Menu should render Talk to Nikki");
+  assert(source.includes("Snooze 25 min"), "Menu should render a 25-minute snooze for reminders");
+  assert(source.includes("Done"), "Menu should render Done for reminders");
+  assert(source.includes("Hide"), "Menu should render Hide");
+  assert(source.includes("{nudge && ("), "Snooze and Done should only appear for an active reminder");
+  assert(source.includes("nudge.message"), "Active reminders should render a compact message bubble");
+});
+
+test("Firebase session refresh and server outage responses stay distinct", () => {
+  const fs = require("fs");
+  const authContext = fs.readFileSync(join(__dirname, "..", "src", "context", "AuthContext.tsx"), "utf8");
+  const authFetch = fs.readFileSync(join(__dirname, "..", "src", "lib", "api", "authFetch.ts"), "utf8");
+  const requireUser = fs.readFileSync(join(__dirname, "..", "src", "lib", "api", "requireUser.ts"), "utf8");
+  const firebaseAdmin = fs.readFileSync(join(__dirname, "..", "src", "lib", "firebase", "admin.ts"), "utf8");
+  assert(authContext.includes("browserLocalPersistence"), "Electron should use durable Firebase auth persistence");
+  assert(authFetch.includes("user.getIdToken(forceRefresh)") && authFetch.includes("readToken(true)"), "Protected API 401 should trigger one forced token refresh");
+  assert(requireUser.includes("AUTH_VERIFICATION_UNAVAILABLE") && requireUser.includes(", 503,"), "Firebase verification outages should return 503");
+  assert(firebaseAdmin.includes("verifyIdToken(idToken, true)"), "Backend should detect revoked Firebase sessions");
 });
 
 test("FloatingManager persists visibility across restarts", () => {

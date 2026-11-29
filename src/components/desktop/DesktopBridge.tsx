@@ -35,6 +35,38 @@ export function DesktopBridge() {
     });
   }, [firebaseUser, loading]);
 
+  // The main process uses the current ID token for its own background API
+  // requests. Refresh it on demand after a rejected request and before expiry.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const desktop = window.companionDesktop!;
+    if (!firebaseUser) {
+      desktop.reportAuthToken?.(null);
+      return;
+    }
+
+    let active = true;
+    const refreshToken = async (forceRefresh: boolean) => {
+      try {
+        const token = await firebaseUser.getIdToken(forceRefresh);
+        if (active) desktop.reportAuthToken?.(token);
+      } catch (error) {
+        const code = (error as { code?: string })?.code || "unknown";
+        console.warn("[Companion Desktop] Firebase token refresh failed.", code);
+        if (active) desktop.reportAuthToken?.(null);
+      }
+    };
+
+    const unsubscribe = desktop.onAuthTokenRefreshRequest?.(() => void refreshToken(true));
+    void refreshToken(false);
+    const timer = setInterval(() => void refreshToken(true), 45 * 60_000);
+    return () => {
+      active = false;
+      unsubscribe?.();
+      clearInterval(timer);
+    };
+  }, [firebaseUser]);
+
   // ── 2. Report online/offline status ────────────────────────────────────────
   useEffect(() => {
     if (!isDesktopApp()) return;
