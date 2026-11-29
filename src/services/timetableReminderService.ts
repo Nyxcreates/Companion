@@ -6,6 +6,7 @@ import { NotificationModel } from "@/models/Notification";
 import { sendPushToUser } from "@/lib/pushService";
 import { resolveUserTimezone, parseDateTimeInTimezone } from "@/lib/time/currentTime";
 import type { ScheduleSummary } from "@/types/schedule";
+import { getReminderSkipReason } from "@/lib/notifications/skipReason";
 
 /** Returns true if local time in timezone tz is within quiet hours */
 function isQuietHours(start: string | null, end: string | null, tz: string): boolean {
@@ -132,12 +133,21 @@ export async function dispatchDueTimetableReminders(): Promise<{
   initialRemindersSent: number;
   nudgesSent: number;
   totalEvaluated: number;
+  claimed: number;
+  sent: number;
+  failed: number;
+  skippedByReason: Record<string, number>;
 }> {
   await connectToDatabase();
   const now = new Date();
 
   let initialRemindersSent = 0;
   let nudgesSent = 0;
+  let claimedCount = 0;
+  let sentCount = 0;
+  let failedCount = 0;
+  const skippedByReason: Record<string, number> = {};
+  const skip = (reason: string) => { skippedByReason[reason] = (skippedByReason[reason] || 0) + 1; };
 
   // Cache user models and preferences during this dispatch run
   const userCache = new Map<string, UserDocument | null>();
@@ -170,13 +180,17 @@ export async function dispatchDueTimetableReminders(): Promise<{
 
     // 1. Respect paused state
     if (prefs?.pausedUntil && new Date(prefs.pausedUntil) > now) {
+      const reason = getReminderSkipReason({ paused: true })!;
+      reminder.skipReason = reason; await reminder.save(); skip(reason);
       continue;
     }
 
     // 2. Respect proactive setting
     if (prefs?.proactiveEnabled === false) {
       reminder.status = "cancelled";
+      reminder.skipReason = "PROACTIVE_DISABLED";
       await reminder.save();
+      skip("PROACTIVE_DISABLED");
       continue;
     }
 
@@ -188,7 +202,9 @@ export async function dispatchDueTimetableReminders(): Promise<{
         : (prefs.categoriesEnabled as Record<string, boolean>)[category] !== false;
       if (!isEnabled) {
         reminder.status = "cancelled";
+        reminder.skipReason = `CATEGORY_DISABLED:${category}`;
         await reminder.save();
+        skip(`CATEGORY_DISABLED:${category}`);
         continue;
       }
     }
@@ -196,9 +212,10 @@ export async function dispatchDueTimetableReminders(): Promise<{
     // 4. Respect quiet hours
     if (isQuietHours(prefs?.quietHoursStart ?? null, prefs?.quietHoursEnd ?? null, tz)) {
       // In quiet hours: don't disturb with push notification
-      reminder.status = "sent";
-      reminder.initialSentAt = now;
+      reminder.status = "pending";
+      reminder.skipReason = "QUIET_HOURS";
       await reminder.save();
+      skip("QUIET_HOURS");
       continue;
     }
 
@@ -207,16 +224,16 @@ export async function dispatchDueTimetableReminders(): Promise<{
       { _id: reminder._id, status: "pending" },
       {
         $set: {
-          status: "sent",
-          initialSentAt: now,
-          nudgeAt: new Date(reminder.triggerAt.getTime() + 15 * 60 * 1000),
+          status: "sending",
         },
       },
       { new: true }
     );
     if (!claimed) {
+      skip("CLAIM_LOST");
       continue;
     }
+    claimedCount++;
 
     // 6. Send caring start notification
     const companionName = user?.companionName || "Nikki";
@@ -226,7 +243,7 @@ export async function dispatchDueTimetableReminders(): Promise<{
         ? `Hey ${userName}, your ${reminder.itemTitle} starts now. Hope you have a wonderful time! ✨`
         : `Hey ${userName}, time for "${reminder.itemTitle}"! Ready to get started? ✨`;
 
-    await sendPushToUser(reminder.firebaseUid, {
+    const delivery = await sendPushToUser(reminder.firebaseUid, {
       title: `${companionName} ✨`,
       body,
       url: "/plan?tab=schedule",
@@ -247,6 +264,22 @@ export async function dispatchDueTimetableReminders(): Promise<{
       },
     });
 
+    if (delivery.success && delivery.sentCount > 0) {
+      claimed.status = "sent";
+      claimed.initialSentAt = now;
+      claimed.nudgeAt = new Date(reminder.triggerAt.getTime() + 15 * 60 * 1000);
+      claimed.skipReason = null;
+      await claimed.save();
+      sentCount++;
+    } else {
+      claimed.status = "pending";
+      claimed.skipReason = delivery.reason || "PUSH_DELIVERY_FAILED";
+      await claimed.save();
+      if (delivery.reason === "NO_ACTIVE_SUBSCRIPTIONS") skip("NO_ACTIVE_SUBSCRIPTIONS");
+      else if (delivery.reason) skip(delivery.reason);
+      else failedCount++;
+    }
+
     // Also persist in in-app notifications
     await NotificationModel.create({
       firebaseUid: reminder.firebaseUid,
@@ -258,7 +291,7 @@ export async function dispatchDueTimetableReminders(): Promise<{
       metadata: { reminderId: String(reminder._id), uniqueKey: reminder.uniqueKey },
     });
 
-    initialRemindersSent++;
+    if (delivery.success && delivery.sentCount > 0) initialRemindersSent++;
   }
 
   // ── Phase 2: Due Follow-Up Nudges (15 minutes after start) ─────────────────
@@ -274,6 +307,7 @@ export async function dispatchDueTimetableReminders(): Promise<{
       // Reached back-off threshold, no further nudges
       reminder.nudgeAt = null;
       await reminder.save();
+      skip("PER_ITEM_CAP");
       continue;
     }
 
@@ -282,12 +316,16 @@ export async function dispatchDueTimetableReminders(): Promise<{
     const tz = resolveUserTimezone(null, user?.timezone);
 
     if (prefs?.pausedUntil && new Date(prefs.pausedUntil) > now) {
+      const reason = getReminderSkipReason({ paused: true })!;
+      reminder.skipReason = reason; await reminder.save(); skip(reason);
       continue;
     }
 
     if (prefs?.proactiveEnabled === false) {
       reminder.nudgeAt = null;
+      reminder.skipReason = "PROACTIVE_DISABLED";
       await reminder.save();
+      skip("PROACTIVE_DISABLED");
       continue;
     }
 
@@ -298,14 +336,18 @@ export async function dispatchDueTimetableReminders(): Promise<{
         : (prefs.categoriesEnabled as Record<string, boolean>)[category] !== false;
       if (!isEnabled) {
         reminder.nudgeAt = null;
+        reminder.skipReason = `CATEGORY_DISABLED:${category}`;
         await reminder.save();
+        skip(`CATEGORY_DISABLED:${category}`);
         continue;
       }
     }
 
     if (isQuietHours(prefs?.quietHoursStart ?? null, prefs?.quietHoursEnd ?? null, tz)) {
       reminder.nudgeAt = null;
+      reminder.skipReason = "QUIET_HOURS";
       await reminder.save();
+      skip("QUIET_HOURS");
       continue;
     }
 
@@ -326,14 +368,16 @@ export async function dispatchDueTimetableReminders(): Promise<{
       { new: true }
     );
     if (!claimedNudge) {
+      skip("CLAIM_LOST");
       continue;
     }
+    claimedCount++;
 
     const companionName = user?.companionName || "Nikki";
     const userName = user?.displayName?.trim() || "friend";
     const nudgeBody = `Hey ${userName}, '${reminder.itemTitle}' started 15 minutes ago. Want to begin now or move it?`;
 
-    await sendPushToUser(reminder.firebaseUid, {
+    const delivery = await sendPushToUser(reminder.firebaseUid, {
       title: `${companionName} ✨`,
       body: nudgeBody,
       url: "/plan?tab=schedule",
@@ -354,6 +398,20 @@ export async function dispatchDueTimetableReminders(): Promise<{
       },
     });
 
+    if (delivery.success && delivery.sentCount > 0) {
+      sentCount++;
+      claimedNudge.skipReason = null;
+      await claimedNudge.save();
+    } else {
+      // Restore the due item so a later cron run can retry; do not consume a nudge.
+      claimedNudge.nudgesSent = reminder.nudgesSent;
+      claimedNudge.lastNudgeAt = reminder.lastNudgeAt;
+      claimedNudge.nudgeAt = reminder.nudgeAt;
+      claimedNudge.skipReason = delivery.reason || "PUSH_DELIVERY_FAILED";
+      await claimedNudge.save();
+      if (delivery.reason) skip(delivery.reason); else failedCount++;
+    }
+
     await NotificationModel.create({
       firebaseUid: reminder.firebaseUid,
       category,
@@ -364,13 +422,17 @@ export async function dispatchDueTimetableReminders(): Promise<{
       metadata: { reminderId: String(reminder._id), uniqueKey: reminder.uniqueKey, isNudge: true },
     });
 
-    nudgesSent++;
+    if (delivery.success && delivery.sentCount > 0) nudgesSent++;
   }
 
   return {
     initialRemindersSent,
     nudgesSent,
     totalEvaluated: dueInitials.length + dueNudges.length,
+    claimed: claimedCount,
+    sent: sentCount,
+    failed: failedCount,
+    skippedByReason,
   };
 }
 

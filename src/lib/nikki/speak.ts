@@ -1,6 +1,9 @@
 import { connectToDatabase } from "@/lib/mongodb";
 import { NikkiNudgeModel, type NikkiNudgeDocument } from "@/models/NikkiNudge";
-import { createNotification } from "@/services/notificationService";
+import { NotificationModel } from "@/models/Notification";
+import { sendPushToUser } from "@/lib/pushService";
+import { signNudgeActionToken } from "./actionToken";
+import { deliverNudgePush } from "./delivery";
 import { generateAgentReply, isGeminiConfigured } from "@/lib/ai/gemini";
 import type { NikkiContextSnapshot } from "./context";
 import type { NikkiDecision } from "./decide";
@@ -11,6 +14,35 @@ import {
   getRecentNudgeMessages,
 } from "./persona";
 import { normalizeGreetingForHour } from "./greeting";
+
+async function deliverNudge(context: NikkiContextSnapshot, decision: NikkiDecision, nudge: NikkiNudgeDocument): Promise<void> {
+  if (nudge.status !== "created") return;
+  try {
+    const result = await deliverNudgePush({
+      uid: context.firebaseUid,
+      nudgeId: String(nudge._id),
+      message: nudge.message,
+      companionName: context.companionName || "Nikki",
+      timezone: context.timezone || "UTC",
+      trigger: decision.trigger || nudge.trigger,
+      idempotencyKey: nudge.idempotencyKey,
+      send: sendPushToUser,
+      sign: signNudgeActionToken,
+    });
+    if (result.success && result.sentCount > 0) {
+      nudge.status = "delivered";
+      nudge.deliveredAt = new Date();
+      nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: null };
+    } else {
+      nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: result.reason || "PUSH_DELIVERY_FAILED" };
+    }
+    await nudge.save();
+  } catch (err) {
+    nudge.metadata = { ...(nudge.metadata || {}), deliverySkipReason: "PUSH_DELIVERY_FAILED" };
+    await nudge.save();
+    console.warn("[Companion Nikki Speak] Push delivery failed:", err);
+  }
+}
 
 export {
   buildNikkiSystemPersona,
@@ -24,7 +56,7 @@ export {
  * 1. Fetches recent nudges sent in the past 7 days to enforce zero verbatim repetition.
  * 2. Generates speech via Gemini with Nikki's proactive persona (or selects varied 7-day-unique fallback).
  * 3. Persists in NikkiNudgeModel (owner-scoped & idempotent).
- * 4. Dispatches via existing notification & web push channels.
+ * 4. Stores the in-app notification and sends a signed-action web push.
  */
 export async function speakNikkiNudge(
   context: NikkiContextSnapshot,
@@ -42,6 +74,7 @@ export async function speakNikkiNudge(
   });
 
   if (existingNudge) {
+    await deliverNudge(context, decision, existingNudge);
     return existingNudge;
   }
 
@@ -106,7 +139,7 @@ export async function speakNikkiNudge(
 
   // Reuse existing notification & push system
   try {
-    await createNotification({
+    await NotificationModel.create({
       firebaseUid: context.firebaseUid,
       category: "nikki_supportive",
       title: context.companionName,
@@ -120,9 +153,7 @@ export async function speakNikkiNudge(
         idempotencyKey: decision.idempotencyKey,
       },
     });
-
-    nudge.status = "delivered";
-    await nudge.save();
+    await deliverNudge(context, decision, nudge);
   } catch (err) {
     console.warn("[Companion Nikki Speak] Notification delivery failed:", err);
   }

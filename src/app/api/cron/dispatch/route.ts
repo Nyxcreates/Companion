@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth } from "@/lib/api/verifyCronAuth";
 import { dispatchDueTimetableReminders } from "@/services/timetableReminderService";
 import { dispatchDueBreaks } from "@/services/breakSessionService";
+import { PushSubscriptionModel } from "@/models/PushSubscription";
+import { UserModel } from "@/models/User";
+import { evaluateProactiveContext } from "@/services/notificationService";
+import { resolveUserTimezone } from "@/lib/time/currentTime";
 
 export const runtime = "nodejs";
 
@@ -26,9 +30,30 @@ export async function GET(request: NextRequest) {
       dispatchDueBreaks(),
     ]);
 
+    const uids = await PushSubscriptionModel.distinct("firebaseUid") as string[];
+    let evaluated = 0;
+    let notificationsSent = 0;
+    let evaluationFailed = 0;
+    for (const uid of uids) {
+      try {
+        const user = await UserModel.findOne({ firebaseUid: uid }).select("timezone");
+        const result = await evaluateProactiveContext(uid, resolveUserTimezone(null, user?.timezone));
+        evaluated++;
+        notificationsSent += result.newNotificationsCount;
+      } catch (error) {
+        evaluationFailed++;
+        console.warn("[Companion Cron Dispatch] Proactive evaluation failed:", error instanceof Error ? error.message : "unknown");
+      }
+    }
+
     return NextResponse.json({
       data: {
-        ...timetableResult,
+        claimed: timetableResult.claimed,
+        sent: timetableResult.sent + breakResult.endNotificationsSent + breakResult.extensionEndNotificationsSent + notificationsSent,
+        skippedByReason: timetableResult.skippedByReason,
+        failed: timetableResult.failed + evaluationFailed,
+        evaluatedUsers: evaluated,
+        timetable: timetableResult,
         breaks: breakResult,
         timestamp: new Date().toISOString(),
       },

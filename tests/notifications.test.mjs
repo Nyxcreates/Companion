@@ -37,6 +37,8 @@ function loadTsModule(relPath) {
 const { getTimeOfDayGreeting, normalizeGreetingForHour } = loadTsModule("src/lib/nikki/greeting.ts");
 const { decideNikkiNudge } = loadTsModule("src/lib/nikki/decide.ts");
 const { signNudgeActionToken, verifyNudgeActionToken } = loadTsModule("src/lib/nikki/actionToken.ts");
+const { deliverNudgePush } = loadTsModule("src/lib/nikki/delivery.ts");
+const { getReminderSkipReason } = loadTsModule("src/lib/notifications/skipReason.ts");
 
 function makeBaseContext(overrides = {}) {
   return {
@@ -247,4 +249,32 @@ test("signed action token validates owner-scoped Done/Snooze and rejects tamperi
 
   const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
   assert.equal(verifyNudgeActionToken(tampered), null);
+});
+
+test("nudge delivery sends stable push payload and signed Done/Snooze actions", async () => {
+  let sent;
+  const result = await deliverNudgePush({
+    uid: "user-123", nudgeId: "nudge-1", message: "Drink some water", companionName: "Nikki",
+    timezone: "Asia/Calcutta", trigger: "hydration", idempotencyKey: "stable-key",
+    send: async (_uid, options) => { sent = options; return { success: true, sentCount: 1 }; },
+    sign: (payload) => `signed:${payload.action}:${payload.minutes || 0}`,
+  });
+  assert.equal(result.sentCount, 1);
+  assert.equal(sent.title, "Nikki");
+  assert.equal(sent.body, "Drink some water");
+  assert.equal(sent.tag, "nikki-nudge-stable-key");
+  assert.equal(sent.url, "/?openNikki=nudge-1");
+  assert.deepEqual(sent.actions.map((action) => action.title), ["Done", "Snooze 15 min"]);
+  assert.equal(sent.data.doneToken, "signed:done:0");
+  assert.equal(sent.data.snoozeToken, "signed:snooze:15");
+});
+
+test("reminder dispatcher skip reasons are stable and prioritize pause", () => {
+  assert.equal(getReminderSkipReason({ paused: true, quietHours: true }), "NOTIFICATIONS_PAUSED");
+  assert.equal(getReminderSkipReason({ proactiveDisabled: true }), "PROACTIVE_DISABLED");
+  assert.equal(getReminderSkipReason({ categoryDisabled: true }), "CATEGORY_DISABLED");
+  assert.equal(getReminderSkipReason({ quietHours: true }), "QUIET_HOURS");
+  assert.equal(getReminderSkipReason({ noSubscriptions: true }), "NO_ACTIVE_SUBSCRIPTIONS");
+  assert.equal(getReminderSkipReason({ claimLost: true }), "CLAIM_LOST");
+  assert.equal(getReminderSkipReason({}), null);
 });

@@ -1,0 +1,21 @@
+name: Companion notifications
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Nikki tick
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: curl --fail-with-body --silent --show-error --request POST --header "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/nikki/tick"
+      - name: Dispatch reminders
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: curl --fail-with-body --silent --show-error --request POST --header "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/cron/dispatch"

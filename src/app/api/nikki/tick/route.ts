@@ -4,6 +4,7 @@ import { UserModel } from "@/models/User";
 import { buildNikkiContext } from "@/lib/nikki/context";
 import { decideNikkiNudge } from "@/lib/nikki/decide";
 import { speakNikkiNudge } from "@/lib/nikki/speak";
+import { verifyCronAuth } from "@/lib/api/verifyCronAuth";
 
 export const runtime = "nodejs";
 
@@ -25,16 +26,8 @@ const BATCH_SIZE = 20;
  */
 export async function POST(request: NextRequest) {
   try {
-    const cronSecret = process.env.CRON_SECRET;
-    if (cronSecret) {
-      const authHeader = request.headers.get("authorization");
-      const urlKey = request.nextUrl.searchParams.get("key");
-      const isAuthorized =
-        authHeader === `Bearer ${cronSecret}` || urlKey === cronSecret;
-
-      if (!isAuthorized) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
+    if (!verifyCronAuth(request)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     await connectToDatabase();
@@ -42,6 +35,10 @@ export async function POST(request: NextRequest) {
     let skip = 0;
     let totalProcessed = 0;
     let spokenCount = 0;
+    let claimedCount = 0;
+    let sentCount = 0;
+    let failedCount = 0;
+    const skippedByReason: Record<string, number> = {};
     const results: Array<{
       firebaseUid: string;
       shouldSpeak: boolean;
@@ -67,8 +64,17 @@ export async function POST(request: NextRequest) {
           const decision = decideNikkiNudge(context);
 
           if (decision.shouldSpeak) {
+            claimedCount++;
             const nudge = await speakNikkiNudge(context, decision);
-            spokenCount++;
+            if (!nudge) {
+              failedCount++;
+            } else if (nudge.status === "delivered") {
+              spokenCount++;
+              sentCount++;
+            } else {
+              const reason = String(nudge.metadata?.deliverySkipReason || "ALREADY_EXISTS_OR_NOT_DELIVERED");
+              skippedByReason[reason] = (skippedByReason[reason] || 0) + 1;
+            }
             results.push({
               firebaseUid: u.firebaseUid,
               shouldSpeak: true,
@@ -77,6 +83,7 @@ export async function POST(request: NextRequest) {
               nudgeId: nudge ? String(nudge._id) : undefined,
             });
           } else {
+            skippedByReason[decision.reason] = (skippedByReason[decision.reason] || 0) + 1;
             results.push({
               firebaseUid: u.firebaseUid,
               shouldSpeak: false,
@@ -84,6 +91,7 @@ export async function POST(request: NextRequest) {
             });
           }
         } catch (userErr) {
+          failedCount++;
           console.warn(`[Companion Nikki Brain] Error processing user ${u.firebaseUid}:`, userErr);
           results.push({
             firebaseUid: u.firebaseUid,
@@ -102,6 +110,10 @@ export async function POST(request: NextRequest) {
       data: {
         totalProcessed,
         spokenCount,
+        claimed: claimedCount,
+        sent: sentCount,
+        skippedByReason,
+        failed: failedCount,
         results,
         timestamp: new Date().toISOString(),
       },

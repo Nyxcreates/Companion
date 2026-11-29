@@ -2,6 +2,7 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
 
 export type TimetableReminderStatus =
   | "pending"
+  | "sending"
   | "sent"
   | "started"
   | "done"
@@ -25,6 +26,7 @@ export interface TimetableReminderDocument extends Document {
   nudgeAt: Date | null; // triggerAt + 15 min
 
   status: TimetableReminderStatus;
+  skipReason?: string | null;
   initialSentAt: Date | null;
   nudgesSent: number;
   maxNudges: number;
@@ -52,10 +54,11 @@ const TimetableReminderSchema = new Schema<TimetableReminderDocument>(
 
     status: {
       type: String,
-      enum: ["pending", "sent", "started", "done", "later", "skipped", "dismissed", "cancelled"],
+      enum: ["pending", "sending", "sent", "started", "done", "later", "skipped", "dismissed", "cancelled"],
       default: "pending",
       index: true,
     },
+    skipReason: { type: String, default: null },
     initialSentAt: { type: Date, default: null },
     nudgesSent: { type: Number, default: 0 },
     maxNudges: { type: Number, default: 2 },
