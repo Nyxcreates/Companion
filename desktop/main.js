@@ -86,6 +86,12 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   // Another instance is already running — focus it and quit this one.
   app.quit();
+  return;
+}
+
+// Match electron-builder appId so Windows 10/11 toast notifications & shortcuts work properly
+if (process.platform === "win32" && typeof app.setAppUserModelId === "function") {
+  app.setAppUserModelId("com.companion.nikki");
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -288,10 +294,20 @@ app.whenReady().then(async () => {
 
   // Register IPC handlers
   registerIPC();
+
+  // On first run of the packaged app, enable Launch at Windows Startup by default
+  if (app.isPackaged && floatingManager?.store && !floatingManager.store.get("autoLaunchInitialized", false)) {
+    setAutoLaunchEnabled(true);
+    floatingManager.store.set("autoLaunchInitialized", true);
+  }
 });
 
-// When the second instance tries to launch, focus the existing window.
-app.on("second-instance", () => {
+// When the second instance tries to launch, focus the existing window (unless --startup).
+app.on("second-instance", (_event, argv) => {
+  if (Array.isArray(argv) && (argv.includes("--startup") || argv.includes("--hidden"))) {
+    bringNikkiToFront();
+    return;
+  }
   showWindow();
 });
 
@@ -444,9 +460,18 @@ function toggleAllowFullscreen() {
   if (trayManager) trayManager.updateMenu();
 }
 
+function getLoginItemArgs() {
+  return app.isPackaged ? ["--startup"] : [path.resolve(__dirname), "--startup"];
+}
+
 function getAutoLaunchEnabled() {
   try {
-    return Boolean(app.getLoginItemSettings().openAtLogin);
+    return Boolean(
+      app.getLoginItemSettings({
+        path: app.getPath("exe"),
+        args: getLoginItemArgs(),
+      }).openAtLogin
+    );
   } catch {
     return false;
   }
@@ -457,7 +482,8 @@ function setAutoLaunchEnabled(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
-      args: ["--startup"],
+      path: app.getPath("exe"),
+      args: getLoginItemArgs(),
     });
     if (trayManager) trayManager.updateMenu();
   } catch {

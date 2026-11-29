@@ -8,13 +8,58 @@
   "scripts": {
     "start": "electron .",
     "dev": "cross-env ELECTRON_RUN_AS_NODE= COMPANION_URL=http://localhost:3000 electron .",
-    "test": "node test-desktop.mjs"
+    "test": "node test-desktop.mjs",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.companion.nikki",
+    "productName": "Nikki",
+    "asar": false,
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "tray.js",
+      "floating.js",
+      "fullscreen.js",
+      "session.js",
+      "sessionMonitor.js",
+      "icons/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false,
+      "icon": "icons/icon-256.png",
+      "artifactName": "Nikki-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nikki",
+      "runAfterFinish": true
+    }
   },
   "dependencies": {
     "electron-store": "^8.2.0"
   },
   "devDependencies": {
     "cross-env": "^7.0.3",
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0"
   }
 }

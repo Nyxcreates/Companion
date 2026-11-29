@@ -618,8 +618,8 @@ test("TrayManager supports Start with Windows toggle", () => {
     getNikkiPaused: () => false,
     getAutoLaunch: () => true,
   });
-  const item = tm.tray.menu.items.find((i) => i.label === "Launch at login");
-  assert(item, "Should have Launch at login menu item");
+  const item = tm.tray.menu.items.find((i) => i.label === "Launch at startup");
+  assert(item, "Should have Launch at startup menu item");
   assert(item.checked === true, "Should reflect getAutoLaunch state");
   item.click();
   assert(toggled === true, "Should invoke onToggleAutoLaunch callback");

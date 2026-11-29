@@ -151,11 +151,11 @@ class TrayManager {
         },
       },
       {
-        label: "Launch at login",
+        label: "Launch at startup",
         type: "checkbox",
         checked: autoLaunch,
         click: () => {
-          console.log("[Tray] Clicked: Launch at login");
+          console.log("[Tray] Clicked: Launch at startup");
           if (this.callbacks.onToggleAutoLaunch) {
             this.callbacks.onToggleAutoLaunch();
           }
