@@ -5,7 +5,7 @@
  * that displays Nikki above VS Code, Chrome, Word, and other desktop apps.
  *
  * Features:
- *  - Transparent background with dynamic click-through (setIgnoreMouseEvents)
+ *  - Transparent background with native pointer input for controls
  *  - Always-on-top ("screen-saver" level on Windows) without stealing focus
  *  - Position persistence across restarts via electron-store
  *  - Multi-monitor, DPI scaling, and screen-edge clamping
@@ -16,8 +16,9 @@
 const { BrowserWindow, screen, session } = require("electron");
 const path = require("path");
 
-const DEFAULT_WIDTH = 360;
-const DEFAULT_HEIGHT = 520;
+const DEFAULT_WIDTH = 160;
+const DEFAULT_HEIGHT = 150;
+const MIN_CONTENT_SIZE = 112;
 const EDGE_PADDING = 24;
 const SNAP_THRESHOLD = 16;
 const Z_ORDER_WATCHDOG_MS = 1500;
@@ -47,7 +48,6 @@ function buildRetryFallbackHtml(targetUrl) {
     font-size: 12px;
     display: flex; align-items: center; gap: 10px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    -webkit-app-region: drag;
   }
   .dot {
     width: 10px; height: 10px; border-radius: 50%;
@@ -56,7 +56,6 @@ function buildRetryFallbackHtml(targetUrl) {
     flex-shrink: 0;
   }
   .btn {
-    -webkit-app-region: no-drag;
     background: rgba(167, 139, 250, 0.25);
     border: 1px solid rgba(167, 139, 250, 0.6);
     color: #fff;
@@ -192,15 +191,11 @@ class FloatingManager {
       return this.window;
     }
 
-    const pos = this._resolveInitialPosition();
+    const size = this._resolveInitialSize();
+    const pos = this._resolveInitialPosition(size);
 
     // ── Task 4: Ensure minimum size and correct initial position ────────
-    const primary = screen.getPrimaryDisplay();
-    const wa = primary.workArea;
-    const initPos = {
-      x: Math.max(pos.x, wa.x),
-      y: Math.max(pos.y, wa.y),
-    };
+    const initPos = pos;
 
     const companionSession =
       typeof session?.fromPartition === "function"
@@ -208,10 +203,10 @@ class FloatingManager {
         : undefined;
 
     this.window = new BrowserWindow({
-      width: DEFAULT_WIDTH,
-      height: DEFAULT_HEIGHT,
-      minWidth: DEFAULT_WIDTH,
-      minHeight: DEFAULT_HEIGHT,
+      width: size.width,
+      height: size.height,
+      minWidth: MIN_CONTENT_SIZE,
+      minHeight: MIN_CONTENT_SIZE,
       x: initPos.x,
       y: initPos.y,
       title: "Floating Nikki",
@@ -221,12 +216,14 @@ class FloatingManager {
       autoHideMenuBar: true,
       alwaysOnTop: true,
       skipTaskbar: !IS_NIKKI_DEBUG,
-      resizable: IS_NIKKI_DEBUG,
+      resizable: false,
       movable: true,
       minimizable: false,
       maximizable: false,
       hasShadow: IS_NIKKI_DEBUG,
-      focusable: IS_NIKKI_DEBUG ? true : false,
+      // Non-focusable layered windows on Windows can pass mouse activation to
+      // the window underneath, leaving DOM buttons unclickable.
+      focusable: true,
       show: false,
       // ── Task 4: In debug mode use opaque background; normal mode is transparent
       backgroundColor: IS_NIKKI_DEBUG ? "#14132a" : "#00000000",
@@ -241,6 +238,7 @@ class FloatingManager {
         backgroundThrottling: false,
       },
     });
+    console.log(`[Floating] created bounds=${JSON.stringify(this.window.getBounds())}`);
 
     if (typeof this.window.removeMenu === "function") {
       this.window.removeMenu();
@@ -266,9 +264,6 @@ class FloatingManager {
       visibleOnFullScreen: this.allowOverFullscreen,
     });
 
-    // Hover-based click-through prevents the renderer from receiving the
-    // mouse events needed to re-enable interaction. Keep the window interactive.
-    this.window.setIgnoreMouseEvents(false);
     const logBounds = (reason) => {
       try { console.log(`[Floating] ${reason} bounds=${JSON.stringify(this.window?.getBounds?.())}`); } catch {}
     };
@@ -300,7 +295,6 @@ class FloatingManager {
     const showFallbackOverlay = () => {
       if (!this.window || this.window.isDestroyed() || this._usingFallbackPage) return;
       this._usingFallbackPage = true;
-      this.window.setIgnoreMouseEvents(false);
       this.window.loadURL(
         `data:text/html;charset=utf-8,${encodeURIComponent(buildRetryFallbackHtml(floatingUrl))}`
       );
@@ -368,8 +362,6 @@ class FloatingManager {
 
       if (currentUrl && !currentUrl.startsWith("data:")) {
         this._usingFallbackPage = false;
-        this.window.setIgnoreMouseEvents(false);
-
         // ── Task 4: Re-clamp to screen on every real page load ──────────
         this.ensureOnScreenBounds();
       }
@@ -459,7 +451,14 @@ class FloatingManager {
   /**
    * Resolve initial window coordinates using saved position + multi-monitor validation.
    */
-  _resolveInitialPosition() {
+  _resolveInitialSize() {
+    return {
+      width: Math.max(MIN_CONTENT_SIZE, Math.min(380, Number(this.store.get("width", DEFAULT_WIDTH)) || DEFAULT_WIDTH)),
+      height: Math.max(MIN_CONTENT_SIZE, Math.min(700, Number(this.store.get("height", DEFAULT_HEIGHT)) || DEFAULT_HEIGHT)),
+    };
+  }
+
+  _resolveInitialPosition(size = this._resolveInitialSize()) {
     const savedX = this.store.get("x", null);
     const savedY = this.store.get("y", null);
     const savedDisplayId = this.store.get("displayId", null);
@@ -476,8 +475,8 @@ class FloatingManager {
       const clamped = clampPositionToWorkArea(
         savedX,
         savedY,
-        DEFAULT_WIDTH,
-        DEFAULT_HEIGHT,
+        size.width,
+        size.height,
         targetDisplay.workArea,
         false
       );
@@ -501,17 +500,18 @@ class FloatingManager {
 
     const reclamp = () => {
       if (!this.window || this.window.isDestroyed()) return;
+      const { width, height } = this.window.getBounds();
       const [x, y] = this.window.getPosition();
-      const display = screen.getDisplayNearestPoint({ x, y });
+      const display = screen.getDisplayNearestPoint({ x: x + width / 2, y: y + height / 2 });
       const clamped = clampPositionToWorkArea(
         x,
         y,
-        DEFAULT_WIDTH,
-        DEFAULT_HEIGHT,
+        width,
+        height,
         display.workArea,
         false
       );
-      this.window.setPosition(clamped.x, clamped.y);
+      this.window.setBounds({ ...clamped, width, height });
       this._savePosition(clamped.x, clamped.y, display.id);
     };
 
@@ -546,26 +546,56 @@ class FloatingManager {
    */
   moveBy(dx, dy) {
     if (!this.window || this.window.isDestroyed()) return;
-    const [curX, curY] = this.window.getPosition();
+    const bounds = this.window.getBounds();
+    const { x: curX, y: curY, width, height } = bounds;
     const targetX = curX + dx;
     const targetY = curY + dy;
 
     const display = screen.getDisplayNearestPoint({
-      x: targetX + Math.round(DEFAULT_WIDTH / 2),
-      y: targetY + Math.round(DEFAULT_HEIGHT / 2),
+      x: targetX + Math.round(width / 2),
+      y: targetY + Math.round(height / 2),
     });
 
     const clamped = clampPositionToWorkArea(
       targetX,
       targetY,
-      DEFAULT_WIDTH,
-      DEFAULT_HEIGHT,
+      width,
+      height,
       display.workArea,
       true
     );
 
-    this.window.setPosition(clamped.x, clamped.y);
+    this.window.setBounds({ ...clamped, width, height });
+  }
+
+  finishMove() {
+    if (!this.window || this.window.isDestroyed()) return;
+    const bounds = this.window.getBounds();
+    const display = screen.getDisplayNearestPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+    this._savePosition(bounds.x, bounds.y, display.id);
+    console.log(`[Floating] drag end bounds=${JSON.stringify(bounds)} display=${display.id}`);
+  }
+
+  setContentSize(width, height) {
+    if (!this.window || this.window.isDestroyed()) return;
+    const bounds = this.window.getBounds();
+    const nextWidth = Math.max(MIN_CONTENT_SIZE, Math.min(380, Math.ceil(width)));
+    const nextHeight = Math.max(MIN_CONTENT_SIZE, Math.min(700, Math.ceil(height)));
+    if (bounds.width === nextWidth && bounds.height === nextHeight) return;
+    const right = bounds.x + bounds.width;
+    const bottom = bounds.y + bounds.height;
+    const display = screen.getDisplayNearestPoint({ x: right - 1, y: bottom - 1 });
+    const clamped = clampPositionToWorkArea(
+      right - nextWidth,
+      bottom - nextHeight,
+      nextWidth,
+      nextHeight,
+      display.workArea,
+      false
+    );
+    this.window.setBounds({ ...clamped, width: nextWidth, height: nextHeight });
     this._savePosition(clamped.x, clamped.y, display.id);
+    console.log(`[Floating] content resize bounds=${JSON.stringify({ ...clamped, width: nextWidth, height: nextHeight })}`);
   }
 
   _savePosition(x, y, displayId) {
@@ -574,15 +604,11 @@ class FloatingManager {
     if (displayId != null) {
       this.store.set("displayId", displayId);
     }
-  }
-
-  /**
-   * Toggle click-through on transparent areas.
-   */
-  setIgnoreMouse(ignore) {
-    if (!this.window || this.window.isDestroyed()) return;
-    this.window.setIgnoreMouseEvents(false);
-    console.log(`[Floating] setIgnoreMouse(${Boolean(ignore)}) -> false`);
+    const bounds = this.window && !this.window.isDestroyed() ? this.window.getBounds() : null;
+    if (bounds) {
+      this.store.set("width", bounds.width);
+      this.store.set("height", bounds.height);
+    }
   }
 
   setVisible(visible) {
@@ -734,7 +760,7 @@ class FloatingManager {
     if (!bounds) return;
 
     const displays = screen.getAllDisplays();
-    const hasZeroSize = bounds.width < DEFAULT_WIDTH || bounds.height < DEFAULT_HEIGHT;
+    const hasZeroSize = bounds.width < MIN_CONTENT_SIZE || bounds.height < MIN_CONTENT_SIZE;
     const intersectsAny = displays.some((d) => {
       const wa = d.workArea;
       return (
@@ -748,8 +774,8 @@ class FloatingManager {
     if (hasZeroSize || !intersectsAny) {
       const primary = screen.getPrimaryDisplay();
       const wa = primary.workArea;
-      const width = Math.max(DEFAULT_WIDTH, bounds.width || DEFAULT_WIDTH);
-      const height = Math.max(DEFAULT_HEIGHT, bounds.height || DEFAULT_HEIGHT);
+      const width = Math.max(MIN_CONTENT_SIZE, bounds.width || DEFAULT_WIDTH);
+      const height = Math.max(MIN_CONTENT_SIZE, bounds.height || DEFAULT_HEIGHT);
       const x = Math.round(wa.x + wa.width - width - EDGE_PADDING);
       const y = Math.round(wa.y + wa.height - height - EDGE_PADDING);
       if (typeof this.window.setBounds === "function") {

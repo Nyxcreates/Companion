@@ -143,10 +143,14 @@ export default function FloatingNikkiPage() {
   const [isOnline, setIsOnline] = useState(true);
   const [isActing, setIsActing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const floatingRootRef = useRef<HTMLDivElement | null>(null);
 
   const isDraggingRef = useRef(false);
   const dragMovedRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pointerStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pendingMoveRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const moveFrameRef = useRef<number | null>(null);
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snoozeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSeenNudgeIdRef = useRef<string | null>(null);
@@ -172,6 +176,29 @@ export default function FloatingNikkiPage() {
       body.style.backgroundImage = prevBodyBgImg;
     };
   }, []);
+
+  // Keep Electron's transparent window tight to the actual visible UI so its
+  // hit-test area does not cover unrelated desktop controls.
+  useEffect(() => {
+    const root = floatingRootRef.current;
+    const desktop = window.companionDesktop;
+    if (!root || !desktop || typeof ResizeObserver === "undefined") return;
+    let lastWidth = 0;
+    let lastHeight = 0;
+    const resize = () => {
+      const rect = root.getBoundingClientRect();
+      const width = Math.ceil(rect.width);
+      const height = Math.ceil(rect.height);
+      if (!width || !height || (width === lastWidth && height === lastHeight)) return;
+      lastWidth = width;
+      lastHeight = height;
+      desktop.setFloatingContentSize(width, height);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(root);
+    requestAnimationFrame(resize);
+    return () => observer.disconnect();
+  }, [authLoading, firebaseUser, nudge, overlayState.minimized, isHovered, actionError]);
 
   // Report auth state directly from floating window so it works even if main window is closed
   useEffect(() => {
@@ -371,7 +398,7 @@ export default function FloatingNikkiPage() {
     pollPendingNudge,
   ]);
 
-  // Dynamic click-through on transparent regions
+  // Hover only changes Nikki's pose and toolbar visibility. Mouse input stays on.
   const handleMouseEnterInteractive = useCallback(() => {
     setIsHovered(true);
   }, []);
@@ -383,32 +410,54 @@ export default function FloatingNikkiPage() {
 
   // Drag-to-reposition using screen coordinates
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if (e.button !== 0) return;
     isDraggingRef.current = true;
     dragMovedRef.current = false;
     lastPointerRef.current = { x: e.screenX, y: e.screenY };
+    pointerStartRef.current = { x: e.screenX, y: e.screenY };
+    pendingMoveRef.current = { dx: 0, dy: 0 };
+    window.companionDesktop?.beginFloatingMove(e.screenX, e.screenY);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }, []);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!isDraggingRef.current) return;
+    const totalX = e.screenX - pointerStartRef.current.x;
+    const totalY = e.screenY - pointerStartRef.current.y;
+    if (!dragMovedRef.current && Math.hypot(totalX, totalY) < 4) return;
+    dragMovedRef.current = true;
     const dx = e.screenX - lastPointerRef.current.x;
     const dy = e.screenY - lastPointerRef.current.y;
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
-      dragMovedRef.current = true;
-    }
     if (dx !== 0 || dy !== 0) {
       lastPointerRef.current = { x: e.screenX, y: e.screenY };
-      window.companionDesktop?.moveFloatingWindow(dx, dy);
+      pendingMoveRef.current.dx += dx;
+      pendingMoveRef.current.dy += dy;
+      if (moveFrameRef.current === null) {
+        moveFrameRef.current = requestAnimationFrame(() => {
+          moveFrameRef.current = null;
+          const pending = pendingMoveRef.current;
+          pendingMoveRef.current = { dx: 0, dy: 0 };
+          window.companionDesktop?.moveFloatingWindow(pending.dx, pending.dy);
+        });
+      }
     }
   }, []);
 
   const handlePointerUp = useCallback((e: React.PointerEvent) => {
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
+    if (moveFrameRef.current !== null) {
+      cancelAnimationFrame(moveFrameRef.current);
+      moveFrameRef.current = null;
+      const pending = pendingMoveRef.current;
+      pendingMoveRef.current = { dx: 0, dy: 0 };
+      if (pending.dx || pending.dy) window.companionDesktop?.moveFloatingWindow(pending.dx, pending.dy);
+    }
+    window.companionDesktop?.finishFloatingMove();
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
+    window.setTimeout(() => { dragMovedRef.current = false; }, 0);
   }, []);
 
   const clearLocalSnoozeTimer = () => {
@@ -423,6 +472,7 @@ export default function FloatingNikkiPage() {
     async (e?: React.MouseEvent) => {
       e?.stopPropagation();
       if (dragMovedRef.current || isActing) return;
+      console.info("[Nikki UI] button click: Talk to Nikki");
 
       clearLocalSnoozeTimer();
       setIsActing(true);
@@ -488,6 +538,7 @@ export default function FloatingNikkiPage() {
     async (e: React.MouseEvent, minutes?: number) => {
       e.stopPropagation();
       if (isActing) return;
+      console.info(`[Nikki UI] button click: Snooze ${minutes ?? "default"} minutes`);
       setIsActing(true);
       setActionError(null);
 
@@ -528,6 +579,7 @@ export default function FloatingNikkiPage() {
     async (e: React.MouseEvent) => {
       e.stopPropagation();
       if (isActing) return;
+      console.info("[Nikki UI] button click: Done");
       clearLocalSnoozeTimer();
       setIsActing(true);
       const id = nudge?.id;
@@ -558,6 +610,7 @@ export default function FloatingNikkiPage() {
     async (e: React.MouseEvent, actionType: "start" | "done" | "skip") => {
       e.stopPropagation();
       if (isActing) return;
+      console.info(`[Nikki UI] button click: ${actionType}`);
       clearLocalSnoozeTimer();
       setIsActing(true);
       setActionError(null);
@@ -589,6 +642,7 @@ export default function FloatingNikkiPage() {
     async (e: React.MouseEvent) => {
       e.stopPropagation();
       if (isActing) return;
+      console.info("[Nikki UI] button click: Maybe later / close bubble");
       clearLocalSnoozeTimer();
       const id = nudge?.id;
       const trigger = nudge?.trigger;
@@ -613,7 +667,11 @@ export default function FloatingNikkiPage() {
   );
 
   const handleAvatarClick = useCallback(() => {
-    if (dragMovedRef.current) return;
+    if (dragMovedRef.current) {
+      dragMovedRef.current = false;
+      return;
+    }
+    console.info("[Nikki UI] avatar click: toggle bubble");
     if (overlayState.minimized) {
       setOverlayState((prev) => ({ ...prev, minimized: false }));
       window.companionDesktop?.setFloatingMinimized(false);
@@ -635,6 +693,7 @@ export default function FloatingNikkiPage() {
   const handleToggleMinimize = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
+      console.info("[Nikki UI] button click: minimize/expand");
       const next = !overlayState.minimized;
       setOverlayState((prev) => ({ ...prev, minimized: next }));
       window.companionDesktop?.setFloatingMinimized(next);
@@ -645,6 +704,7 @@ export default function FloatingNikkiPage() {
 
   const handleHideToTray = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
+    console.info("[Nikki UI] button click: close Nikki bubble");
     setNudge(null);
     window.companionDesktop?.hideFloatingNikki();
   }, []);
@@ -678,15 +738,15 @@ export default function FloatingNikkiPage() {
   if (authLoading) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-end justify-end p-3 select-none"
+        ref={floatingRootRef}
+        className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
         style={{ background: "transparent" }}
       >
         {floatingTransparencyStyle}
         <div
           onMouseEnter={handleMouseEnterInteractive}
           onMouseLeave={handleMouseLeaveInteractive}
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-          className="mb-2 flex items-center gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md"
+          className="pointer-events-auto relative z-20 mb-2 flex items-center gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md"
         >
           <span className="h-2 w-2 animate-pulse rounded-full bg-violet-400" />
           <span className="text-white/85">Nikki is loading…</span>
@@ -694,8 +754,12 @@ export default function FloatingNikkiPage() {
         <div
           onMouseEnter={handleMouseEnterInteractive}
           onMouseLeave={handleMouseLeaveInteractive}
-          style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-          className="relative cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onClick={handleAvatarClick}
+          className="pointer-events-auto relative z-10 cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
         >
           <CompanionCharacter pose="idle" className="h-24 w-24" />
         </div>
@@ -707,15 +771,15 @@ export default function FloatingNikkiPage() {
   if (!firebaseUser) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-end justify-end p-3 select-none"
+        ref={floatingRootRef}
+        className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
         style={{ background: "transparent" }}
       >
         {floatingTransparencyStyle}
         <div
           onMouseEnter={handleMouseEnterInteractive}
           onMouseLeave={handleMouseLeaveInteractive}
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-          className="mb-2 flex flex-col items-end gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-3 text-sm text-white shadow-2xl backdrop-blur-md"
+          className="pointer-events-auto relative z-20 mb-2 flex flex-col items-end gap-2 rounded-2xl border border-violet-400/40 bg-[#14132a]/95 px-3.5 py-3 text-sm text-white shadow-2xl backdrop-blur-md"
         >
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-violet-400" />
@@ -726,7 +790,6 @@ export default function FloatingNikkiPage() {
             onClick={() => {
               window.companionDesktop?.openMainConversation({ focusOnly: true });
             }}
-            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
             className="inline-flex items-center gap-1.5 rounded-xl bg-violet-500 px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-violet-400"
           >
             <LogIn className="h-3.5 w-3.5" />
@@ -736,8 +799,12 @@ export default function FloatingNikkiPage() {
         <div
           onMouseEnter={handleMouseEnterInteractive}
           onMouseLeave={handleMouseLeaveInteractive}
-          style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-          className="relative cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onClick={handleAvatarClick}
+          className="pointer-events-auto relative z-10 cursor-grab drop-shadow-[0_8px_20px_rgba(124,92,255,0.35)] active:cursor-grabbing"
         >
           <CompanionCharacter pose="wave" className="h-24 w-24" />
         </div>
@@ -747,7 +814,8 @@ export default function FloatingNikkiPage() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col items-end justify-end p-3 select-none"
+      ref={floatingRootRef}
+      className="relative inline-flex h-fit w-fit max-w-[336px] flex-col items-end justify-end p-3 select-none pointer-events-none"
       style={{ background: "transparent" }}
     >
       {floatingTransparencyStyle}
@@ -760,8 +828,7 @@ export default function FloatingNikkiPage() {
             exit={{ opacity: 0, y: 8, scale: 0.94 }}
             onMouseEnter={handleMouseEnterInteractive}
             onMouseLeave={handleMouseLeaveInteractive}
-            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            className="mb-2 w-[288px] rounded-2xl border border-white/15 bg-[#14132a]/95 p-3.5 text-sm text-white shadow-2xl backdrop-blur-md"
+            className="pointer-events-auto relative z-20 mb-2 w-[288px] rounded-2xl border border-white/15 bg-[#14132a]/95 p-3.5 text-sm text-white shadow-2xl backdrop-blur-md"
           >
             <div className="flex items-start justify-between gap-2">
               <p className="text-[13px] leading-snug text-white/95">{nudge.message}</p>
@@ -1038,11 +1105,10 @@ export default function FloatingNikkiPage() {
         onMouseEnter={handleMouseEnterInteractive}
         onMouseLeave={handleMouseLeaveInteractive}
         onClick={handleAvatarClick}
-        className="group relative flex flex-col items-center"
+        className="group pointer-events-auto relative z-10 flex flex-col items-center"
       >
         {/* Subtle hover control bar (no-drag so all buttons remain clickable) */}
         <div
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           className={`mb-1 flex items-center gap-1 rounded-full border border-white/15 bg-[#14132a]/90 px-2 py-0.5 shadow-lg backdrop-blur-md transition-opacity duration-150 ${
             isHovered ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
@@ -1087,7 +1153,7 @@ export default function FloatingNikkiPage() {
           </button>
         </div>
 
-        {/* Minimized pill vs Animated CompanionCharacter (draggable via -webkit-app-region: drag) */}
+        {/* The avatar is the only draggable surface; renderer pointer events move it via IPC. */}
         {overlayState.minimized ? (
           <div
             onPointerDown={handlePointerDown}

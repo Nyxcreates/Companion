@@ -121,9 +121,10 @@ const mockElectron = {
     on() {}
     setAlwaysOnTop(val) { this._alwaysOnTop = val; }
     setVisibleOnAllWorkspaces() {}
-    setIgnoreMouseEvents(val) { this._ignoreMouse = val; }
     getPosition() { return this._pos; }
+    getBounds() { return { x: this._pos[0], y: this._pos[1], width: this.opts.width, height: this.opts.height }; }
     setPosition(x, y) { this._pos = [x, y]; }
+    setBounds(bounds) { this._pos = [bounds.x, bounds.y]; this.opts.width = bounds.width; this.opts.height = bounds.height; }
     isVisible() { return this._visible; }
     showInactive() { this._visible = true; }
     hide() { this._visible = false; }
@@ -530,7 +531,7 @@ test("FloatingManager creates transparent always-on-top window", () => {
   assert(win.opts.frame === false, "Window must be frameless");
   assert(win.opts.alwaysOnTop === true, "Window must be alwaysOnTop");
   assert(win.opts.skipTaskbar === true, "Window must skip taskbar");
-  assert(win._ignoreMouse === false, "Window must keep native pointer input enabled");
+  assert(win.opts.focusable === true, "Window must receive mouse activation");
   fm.destroy();
 });
 
@@ -539,9 +540,22 @@ test("FloatingManager moveBy supports multi-monitor and persists position", () =
   const win = fm.create();
   win.setPosition(1800, 500);
   fm.moveBy(250, 0); // Moves onto second monitor (x >= 1920)
+  fm.finishMove();
   const [nx] = win.getPosition();
   assert(nx >= 1920, `Expected x >= 1920 on second monitor, got ${nx}`);
   assert(fm.store.get("displayId") === 2, "Should persist second monitor ID");
+  fm.destroy();
+});
+
+test("FloatingManager resizes to content while preserving bottom-right anchor", () => {
+  const fm = new FloatingManager({ baseUrl: "http://localhost:3000" });
+  const win = fm.create();
+  const before = win.getBounds();
+  fm.setContentSize(300, 250);
+  const after = win.getBounds();
+  assert(after.width === 300 && after.height === 250, "Content size should be applied");
+  assert(after.x + after.width === before.x + before.width, "Resize should preserve right edge");
+  assert(after.y + after.height === before.y + before.height, "Resize should preserve bottom edge");
   fm.destroy();
 });
 
@@ -652,10 +666,20 @@ test("main process polls pending notifications through the shared Electron sessi
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {
   const floating = require("fs").readFileSync(join(__dirname, "floating.js"), "utf8");
   const page = require("fs").readFileSync(join(__dirname, "..", "src", "app", "desktop", "floating", "page.tsx"), "utf8");
-  assert(floating.includes("setIgnoreMouseEvents(false)"), "Floating window must receive pointer input");
+  const main = require("fs").readFileSync(join(__dirname, "main.js"), "utf8");
+  const preload = require("fs").readFileSync(join(__dirname, "preload.js"), "utf8");
+  assert(!floating.includes("setIgnoreMouseEvents"), "Floating window must not use click-through APIs");
+  assert(!floating.includes("-webkit-app-region"), "Fallback renderer must not use CSS app-region dragging");
+  assert(!main.includes("floating-ignore-mouse"), "Main process must not expose click-through IPC");
   assert(page.includes("onPointerDown={handlePointerDown}"), "Avatar must start manual drag");
   assert(page.includes("onPointerMove={handlePointerMove}"), "Avatar must move the window");
-  assert(page.includes("moveFloatingWindow(dx, dy)"), "Manual drag must use the preload IPC bridge");
+  assert(page.includes("moveFloatingWindow(pending.dx, pending.dy)"), "Manual drag must use requestAnimationFrame batching");
+  assert(page.includes("Math.hypot(totalX, totalY) < 4"), "Drag should start after 4 pixels");
+  assert(!page.includes("WebkitAppRegion: \"drag\""), "No CSS app-region drag should swallow clicks");
+  assert(page.includes("setFloatingContentSize(width, height)"), "Renderer should resize window to content");
+  assert(preload.includes('"companion:floating-move"'), "Preload should expose movement IPC");
+  assert(main.includes('"companion:floating-move"'), "Main process should receive movement IPC");
+  assert(page.includes("pointer-events-auto") && !page.includes("h-screen w-screen"), "Only content-sized targets should receive clicks");
 });
 
 test("Talk to Nikki uses acknowledged IPC and desktop Settings explains native test route", () => {

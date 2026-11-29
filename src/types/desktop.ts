@@ -49,8 +49,11 @@ export interface CompanionDesktopAPI {
   /** Show native notification delivery warnings in the floating Nikki bubble. */
   onNotificationWarning?: (callback: (message: string) => void) => () => void;
 
-  /** Toggle click-through on the floating Nikki window. */
-  setFloatingIgnoreMouse: (ignore: boolean) => void;
+  /** Resize the floating window to fit Nikki's avatar and bubble. */
+  setFloatingContentSize: (width: number, height: number) => void;
+  /** Start and finish a manual avatar drag, persisted on finish. */
+  beginFloatingMove: (screenX: number, screenY: number) => void;
+  finishFloatingMove: () => void;
 
   /** Move the floating Nikki window by (dx, dy) pixels. */
   moveFloatingWindow: (dx: number, dy: number) => void;

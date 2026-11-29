@@ -800,12 +800,6 @@ function registerIPC() {
   ipcMain.handle("companion:is-desktop", () => true);
 
   // ── Part 5C: Floating Nikki IPC ────────────────────────────────────────────
-  ipcMain.on("companion:floating-ignore-mouse", (_event, ignore) => {
-    if (floatingManager) {
-      floatingManager.setIgnoreMouse(Boolean(ignore));
-    }
-  });
-
   ipcMain.on("companion:floating-move", (_event, coords) => {
     if (
       floatingManager &&
@@ -814,6 +808,18 @@ function registerIPC() {
       typeof coords.dy === "number"
     ) {
       floatingManager.moveBy(coords.dx, coords.dy);
+    }
+  });
+
+  ipcMain.on("companion:floating-move-start", (_event, coords) => {
+    log("DRAG", "start", coords, floatingManager?.window?.getBounds?.());
+  });
+  ipcMain.on("companion:floating-move-end", () => {
+    floatingManager?.finishMove();
+  });
+  ipcMain.on("companion:floating-content-size", (_event, size) => {
+    if (typeof size?.width === "number" && typeof size?.height === "number") {
+      floatingManager?.setContentSize(size.width, size.height);
     }
   });
 

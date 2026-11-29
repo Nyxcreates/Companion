@@ -78,13 +78,14 @@ contextBridge.exposeInMainWorld("companionDesktop", {
 
   // ── Part 5C: Floating Nikki Overlay IPC ────────────────────────────────────
 
-  /**
-   * Toggle click-through on the floating Nikki window.
-   * @param {boolean} ignore
-   */
-  setFloatingIgnoreMouse: (ignore) => {
-    ipcRenderer.send("companion:floating-ignore-mouse", Boolean(ignore));
+  /** Resize the floating window to the rendered avatar and bubble bounds. */
+  setFloatingContentSize: (width, height) => {
+    if (Number.isFinite(width) && Number.isFinite(height)) {
+      ipcRenderer.send("companion:floating-content-size", { width, height });
+    }
   },
+  beginFloatingMove: (screenX, screenY) => ipcRenderer.send("companion:floating-move-start", { screenX, screenY }),
+  finishFloatingMove: () => ipcRenderer.send("companion:floating-move-end"),
   onNotificationWarning: (callback) => {
     const handler = (_event, message) => callback(String(message || "Windows notification could not be shown."));
     ipcRenderer.on("companion:notification-warning", handler);
