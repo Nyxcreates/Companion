@@ -63,6 +63,8 @@ export interface CompanionDesktopAPI {
 
   /** Hide the floating Nikki overlay. */
   hideFloatingNikki: () => void;
+  /** Clear delivery dedupe after a reminder is snoozed so it can reappear. */
+  releaseFloatingReminder?: (key: string) => void;
 
   /** Open the main Companion conversation window (optionally focused on a new conversation or nudge). */
   openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; focusOnly?: boolean }) => Promise<{ ok: boolean; error?: string }>;

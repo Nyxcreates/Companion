@@ -136,6 +136,7 @@ if (process.platform === "win32" && typeof app.setAppUserModelId === "function")
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+let pendingMainNavigation = null;
 
 /** @type {TrayManager | null} */
 let trayManager = null;
@@ -185,6 +186,15 @@ function claimDesktopNotificationKey(key) {
   return true;
 }
 
+function releaseDesktopNotificationKey(key) {
+  if (!key || !desktopNotificationStore) return;
+  const shown = desktopNotificationStore.get("shownKeys", {}) || {};
+  if (!Object.prototype.hasOwnProperty.call(shown, key)) return;
+  delete shown[key];
+  desktopNotificationStore.set("shownKeys", shown);
+  log("NOTIFICATION", "released snoozed reminder key", key);
+}
+
 function authHeaders(extra = {}) {
   return { ...extra, ...(desktopIdToken ? { Authorization: `Bearer ${desktopIdToken}` } : {}) };
 }
@@ -203,22 +213,30 @@ async function performDesktopNotificationAction(item, action) {
     log("NOTIFICATION", "action", action, { kind: item.kind, key: item.stableKey || item.uniqueKey || item.id });
     if (item.kind === "nudge") {
       const token = action === "done" ? item.doneToken : item.snoozeToken;
-      if (token) await desktopApiRequest("/api/nikki/nudge/action-token", {
+      if (token) {
+        const response = await desktopApiRequest("/api/nikki/nudge/action-token", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
-      });
+        });
+        if (!response.ok) throw new Error(`Nudge action returned HTTP ${response.status}`);
+      }
+      if (action === "snooze") releaseDesktopNotificationKey(String(item.stableKey || item.uniqueKey || item.id || ""));
       return;
     }
     if (item.kind === "timetable") {
-      await desktopApiRequest("/api/nikki/nudge/action", {
+      const response = await desktopApiRequest("/api/nikki/nudge/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: action === "done" ? "done" : "snooze", trigger: "timetable_unstarted", minutes: 15, metadata: { uniqueKey: item.uniqueKey } }),
       });
+      if (!response.ok) throw new Error(`Timetable action returned HTTP ${response.status}`);
+      if (action === "snooze") releaseDesktopNotificationKey(String(item.stableKey || item.uniqueKey || item.id || ""));
       return;
     }
-    await desktopApiRequest("/api/notifications", {
+    const response = await desktopApiRequest("/api/notifications", {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: action === "done" ? "dismiss" : "snooze", notificationId: item.notificationId, minutes: 15 }),
     });
+    if (!response.ok) throw new Error(`Notification action returned HTTP ${response.status}`);
+    if (action === "snooze") releaseDesktopNotificationKey(String(item.stableKey || item.uniqueKey || item.id || ""));
   } catch (error) {
     console.warn("[Desktop Notifications] Could not apply notification action:", error instanceof Error ? error.message : "unknown error");
   }
@@ -840,6 +858,17 @@ function registerIPC() {
     if (trayManager) trayManager.updateMenu();
   });
 
+  ipcMain.on("companion:floating-reminder-snoozed", (event, key) => {
+    if (
+      floatingManager?.window &&
+      !floatingManager.window.isDestroyed() &&
+      event.sender === floatingManager.window.webContents &&
+      typeof key === "string"
+    ) {
+      releaseDesktopNotificationKey(key);
+    }
+  });
+
   ipcMain.on("companion:floating-nudge-forward", (_event, nudge) => {
     const dedupeKey = nudge && (nudge.idempotencyKey || nudge.id);
     if (dedupeKey && !claimDesktopNotificationKey(String(dedupeKey))) {
@@ -897,7 +926,25 @@ function registerIPC() {
       const currentUrl = mainWindow.webContents.getURL() || "";
       const base = COMPANION_URL.replace(/\/$/, "");
       const targetUrl = conversationId ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}` : `${base}/dashboard`;
-      if (!currentUrl.startsWith(targetUrl)) await mainWindow.loadURL(targetUrl);
+      if (currentUrl !== targetUrl) {
+        if (pendingMainNavigation?.url === targetUrl) {
+          await pendingMainNavigation.promise;
+        } else {
+          const navigation = { url: targetUrl, promise: mainWindow.loadURL(targetUrl) };
+          pendingMainNavigation = navigation;
+          try {
+            await navigation.promise;
+          } catch (error) {
+            const landedUrl = mainWindow && !mainWindow.isDestroyed()
+              ? mainWindow.webContents.getURL() || ""
+              : "";
+            if (landedUrl !== targetUrl) throw error;
+            log("WINDOW", "chat navigation reached target despite an interrupted load", targetUrl);
+          } finally {
+            if (pendingMainNavigation === navigation) pendingMainNavigation = null;
+          }
+        }
+      }
       if (conversationId && currentUrl.includes("/dashboard")) mainWindow.webContents.send("companion:open-conversation-id", conversationId);
       mainWindow.webContents.focus();
       mainWindow.webContents.executeJavaScript(`(() => { let tries = 0; const focus = () => { const input = document.querySelector('[aria-label="Message"]'); if (input) { input.focus(); return; } if (++tries < 20) setTimeout(focus, 500); }; focus(); })()`).catch((error) => log("WARN", "Chat input focus failed", error));

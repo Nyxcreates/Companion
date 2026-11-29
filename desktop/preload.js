@@ -118,6 +118,13 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     ipcRenderer.send("companion:floating-hide");
   },
 
+  /** Allow a snoozed reminder with the same stable key to be delivered again. */
+  releaseFloatingReminder: (key) => {
+    if (typeof key === "string" && key.length > 0) {
+      ipcRenderer.send("companion:floating-reminder-snoozed", key);
+    }
+  },
+
   /**
    * Open the main Companion conversation window (optionally focused on a conversation or nudge).
    * @param {string | { conversationId?: string, nudgeId?: string }} [payload]

@@ -126,6 +126,18 @@ function markFloatingKeyShown(key: string): void {
   }
 }
 
+function unmarkFloatingKeyShown(key: string): void {
+  if (!key || typeof window === "undefined") return;
+  try {
+    const map = readFloatingShownKeys();
+    if (!Object.prototype.hasOwnProperty.call(map, key)) return;
+    delete map[key];
+    localStorage.setItem(FLOATING_SHOWN_KEYS_STORAGE, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function FloatingNikkiPage() {
   const { firebaseUser, loading: authLoading } = useAuth();
 
@@ -250,14 +262,20 @@ export default function FloatingNikkiPage() {
         setActionError(null);
         setOverlayState((prev) => ({ ...prev, minimized: false }));
         window.companionDesktop?.setFloatingMinimized(false);
-        setNudge({
+        const payload: FloatingNudgePayload = {
           id: data.id,
           trigger: data.trigger,
           message: data.message,
           pose: data.pose || "speaking",
           strictness: data.strictness,
-          metadata: data.metadata || {},
-        });
+          metadata: {
+            ...(data.metadata || {}),
+            idempotencyKey: data.idempotencyKey,
+          },
+        };
+        setNudge(payload);
+        // Fire native Windows toast notification independently of the main website
+        window.companionDesktop?.forwardNudgeToFloating?.(payload);
       }
     } catch {
       // Ignore transient offline / network errors
@@ -544,30 +562,38 @@ export default function FloatingNikkiPage() {
 
       const activeNudge = nudge;
       try {
-        if (firebaseUser) {
-          const res = await authFetch("/api/nikki/nudge/action", {
-            method: "POST",
-            body: JSON.stringify({
-              action: "snooze",
-              nudgeId: activeNudge?.id || undefined,
-              trigger: activeNudge?.trigger || "general_checkin",
-              minutes,
-              timezone: getTimezone(),
-            }),
-          });
-          const json = await res.json();
-          const snoozedUntilIso = json?.data?.snoozedUntil;
-          clearLocalSnoozeTimer();
-          if (snoozedUntilIso) {
-            const delayMs = Math.max(5_000, new Date(snoozedUntilIso).getTime() - Date.now() + 1500);
-            snoozeTimerRef.current = setTimeout(() => {
-              pollPendingNudge();
-            }, delayMs);
-          }
+        if (!firebaseUser) throw new Error("Sign in to snooze this reminder.");
+        const res = await authFetch("/api/nikki/nudge/action", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "snooze",
+            nudgeId: activeNudge?.id || undefined,
+            trigger: activeNudge?.trigger || "general_checkin",
+            minutes: 25,
+            timezone: getTimezone(),
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json?.success === false) throw new Error(json?.error?.message || "Snooze request failed.");
+        const snoozedUntilIso = json?.data?.snoozedUntil;
+        clearLocalSnoozeTimer();
+        if (snoozedUntilIso) {
+          const delayMs = Math.max(5_000, new Date(snoozedUntilIso).getTime() - Date.now() + 1500);
+          snoozeTimerRef.current = setTimeout(() => {
+            pollPendingNudge();
+          }, delayMs);
         }
+        const metadataKey = activeNudge?.metadata?.idempotencyKey;
+        const reminderKey =
+          (typeof metadataKey === "string" && metadataKey) || activeNudge?.id;
+        if (reminderKey) {
+          unmarkFloatingKeyShown(reminderKey);
+          window.companionDesktop?.releaseFloatingReminder?.(reminderKey);
+        }
+        lastSeenNudgeIdRef.current = null;
         setNudge(null);
-      } catch {
-        setActionError("Snooze failed — check connection.");
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Snooze failed — check connection.");
       } finally {
         setIsActing(false);
       }
@@ -580,25 +606,26 @@ export default function FloatingNikkiPage() {
       e.stopPropagation();
       if (isActing) return;
       console.info("[Nikki UI] button click: Done");
-      clearLocalSnoozeTimer();
       setIsActing(true);
+      setActionError(null);
       const id = nudge?.id;
       const trigger = nudge?.trigger;
-      setNudge(null);
       try {
-        if (firebaseUser) {
-          await authFetch("/api/nikki/nudge/action", {
-            method: "POST",
-            body: JSON.stringify({
-              action: "acknowledge",
-              nudgeId: id || undefined,
-              trigger: trigger || "general_checkin",
-              timezone: getTimezone(),
-            }),
-          });
-        }
-      } catch {
-        // best-effort
+        if (!firebaseUser) throw new Error("Sign in to acknowledge this reminder.");
+        const response = await authFetch("/api/nikki/nudge/action", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "acknowledge",
+            nudgeId: id || undefined,
+            trigger: trigger || "general_checkin",
+            timezone: getTimezone(),
+          }),
+        });
+        if (!response.ok) throw new Error("Could not acknowledge reminder.");
+        clearLocalSnoozeTimer();
+        setNudge(null);
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Could not acknowledge reminder.");
       } finally {
         setIsActing(false);
       }
@@ -710,11 +737,6 @@ export default function FloatingNikkiPage() {
   }, []);
 
   const reminderKind = classifyTrigger(nudge?.trigger, nudge?.metadata);
-  const sleepSnoozeMins =
-    typeof nudge?.metadata?.sleepReminderSnoozeMinutes === "number"
-      ? nudge.metadata.sleepReminderSnoozeMinutes
-      : 25;
-
   const currentPose: CompanionPose = isActing
     ? "think"
     : nudge
@@ -730,6 +752,9 @@ export default function FloatingNikkiPage() {
         background-image: none !important;
         background-color: transparent !important;
         overflow: hidden !important;
+      }
+      button {
+        -webkit-app-region: no-drag !important;
       }
     `}</style>
   );
@@ -787,9 +812,8 @@ export default function FloatingNikkiPage() {
           </div>
           <button
             type="button"
-            onClick={() => {
-              window.companionDesktop?.openMainConversation({ focusOnly: true });
-            }}
+            disabled={isActing}
+            onClick={(e) => void handleTalkToNikki(e)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-violet-500 px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-violet-400"
           >
             <LogIn className="h-3.5 w-3.5" />
@@ -853,11 +877,11 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, sleepSnoozeMins)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3 text-indigo-300" />
-                    Snooze {sleepSnoozeMins} min
+                    Snooze 25 min
                   </button>
                   <button
                     type="button"
@@ -894,20 +918,20 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 10)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
-                    Remind me in 10 min
+                    Remind me in 25 min
                   </button>
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 15)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
-                    Remind me in 15 min
+                    Remind me in 25 min
                   </button>
                   <button
                     type="button"
@@ -943,7 +967,7 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 60)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
@@ -974,7 +998,7 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 15)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
@@ -1006,7 +1030,7 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 30)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
@@ -1038,7 +1062,7 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 10)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
@@ -1070,11 +1094,11 @@ export default function FloatingNikkiPage() {
                   <button
                     type="button"
                     disabled={isActing}
-                    onClick={(e) => handleSnooze(e, 15)}
+                    onClick={(e) => handleSnooze(e, 25)}
                     className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/90 transition hover:bg-white/20 disabled:opacity-50"
                   >
                     <Clock className="h-3 w-3" />
-                    Snooze 15 min
+                    Snooze 25 min
                   </button>
                   <button
                     type="button"
