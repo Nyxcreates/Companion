@@ -50,6 +50,9 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     ipcRenderer.send("companion:online-status", Boolean(isOnline));
   },
 
+  /** Check production backend reachability from Electron's network session. */
+  checkBackendHealth: () => ipcRenderer.invoke("companion:check-backend-health"),
+
   /**
    * Request a window action from the main process.
    * @param {"minimize" | "hide" | "close"} action

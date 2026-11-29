@@ -179,14 +179,53 @@
   </div>
 
   <script>
-    // Automatically reload as soon as network returns
-    window.addEventListener("online", function () {
-      const btn = document.getElementById("retry-btn");
-      if (btn) btn.textContent = "Reconnecting...";
-      setTimeout(function () {
-        window.location.reload();
-      }, 500);
-    });
+    // navigator.onLine can remain true while the app host is unavailable.
+    // Probe the same production health endpoint used by Companion and only
+    // leave this cached page after the backend (including MongoDB) is healthy.
+    (function () {
+      let delay = 1500;
+      let checking = false;
+      const button = document.getElementById("retry-btn");
+      async function checkBackend() {
+        if (checking) return;
+        checking = true;
+        if (button) button.querySelector("span").textContent = "Checking connection…";
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch("/api/health", {
+            cache: "no-store",
+            headers: { "Cache-Control": "no-cache" },
+            signal: controller.signal,
+          });
+          if (response.ok) {
+            const result = await response.json();
+            if (result?.data?.status === "ok" && result?.data?.database === "connected") {
+              window.location.replace("/");
+              return;
+            }
+          }
+        } catch (_) {
+          // Keep the offline shell available and retry below.
+        } finally {
+          clearTimeout(timeout);
+          checking = false;
+        }
+        if (button) button.querySelector("span").textContent = "Try Reconnecting";
+        setTimeout(checkBackend, delay);
+        delay = Math.min(Math.round(delay * 1.7), 30000);
+      }
+      button.addEventListener("click", function (event) {
+        event.preventDefault();
+        delay = 1000;
+        void checkBackend();
+      });
+      window.addEventListener("online", function () {
+        delay = 1000;
+        void checkBackend();
+      });
+      void checkBackend();
+    })();
   </script>
 </body>
 </html>

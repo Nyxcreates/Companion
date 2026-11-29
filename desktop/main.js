@@ -82,7 +82,7 @@ app.setName("Companion");
 
 // ── Configuration ────────────────────────────────────────────────────────────
 
-/** The URL to load in the main window. Defaults to production, with automatic local fallback if unreachable/404. */
+/** Installed builds always use the production app; a local server is only selected explicitly. */
 let COMPANION_URL =
   process.env.COMPANION_URL || "https://companion-app-pied-chi.vercel.app";
 
@@ -91,24 +91,16 @@ async function resolveCompanionUrl() {
     return process.env.COMPANION_URL;
   }
   const prodUrl = "https://companion-app-pied-chi.vercel.app";
-  const localUrl = "http://localhost:3000";
   try {
     const res = await fetch(`${prodUrl}/api/health`, {
       method: "GET",
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(8000),
     });
-    if (res.ok) return prodUrl;
-  } catch {
-    // Production unreachable; try local server
-  }
-  try {
-    const localRes = await fetch(`${localUrl}/api/health`, {
-      method: "GET",
-      signal: AbortSignal.timeout(2500),
+    log("HEALTH", "startup probe", { url: `${prodUrl}/api/health`, status: res.status });
+  } catch (error) {
+    log("HEALTH", "startup probe failed; keeping production URL and retrying in renderer", {
+      url: `${prodUrl}/api/health`, error: error instanceof Error ? error.message : String(error),
     });
-    if (localRes.ok) return localUrl;
-  } catch {
-    // Local server not running either; keep prodUrl
   }
   return prodUrl;
 }
@@ -841,6 +833,30 @@ function registerIPC() {
 
   // Handle synchronous check for desktop mode.
   ipcMain.handle("companion:is-desktop", () => true);
+
+  ipcMain.handle("companion:check-backend-health", async (event) => {
+    const trustedSender =
+      (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) ||
+      (floatingManager?.window && !floatingManager.window.isDestroyed() && event.sender === floatingManager.window.webContents);
+    if (!trustedSender) return { healthy: false, error: "Untrusted window" };
+    const url = `${COMPANION_URL.replace(/\/$/, "")}/api/health`;
+    try {
+      const response = await session.fromPartition("persist:companion").fetch(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      const payload = response.ok ? await response.json().catch(() => null) : null;
+      const healthy = payload?.data?.status === "ok" && payload?.data?.database === "connected";
+      log("HEALTH", "backend health check", { url, status: response.status, healthy });
+      return { healthy, status: response.status };
+    } catch (error) {
+      log("HEALTH", "backend health check failed", {
+        url, error: error instanceof Error ? error.message : String(error),
+      });
+      return { healthy: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
 
   // ── Part 5C: Floating Nikki IPC ────────────────────────────────────────────
   ipcMain.on("companion:floating-move", (_event, coords) => {

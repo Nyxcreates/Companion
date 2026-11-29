@@ -1,7 +1,8 @@
 // Companion Service Worker — PWA & Web Push
-// v3 — corrected notificationclick with focus-first, URL validation,
+// v4 — health-check recovery for cached offline navigation,
+//      plus corrected notificationclick with focus-first, URL validation,
 //       and full push-data forwarding into notification.data
-const CACHE_NAME = "companion-static-v2";
+const CACHE_NAME = "companion-static-v3";
 const PRECACHE_ASSETS = [
   "/offline.html",
   "/manifest.json",

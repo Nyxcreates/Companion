@@ -76,9 +76,31 @@ function buildRetryFallbackHtml(targetUrl) {
     <button class="btn" id="retry-btn" type="button">Retry</button>
   </div>
   <script>
-    document.getElementById("retry-btn").addEventListener("click", function () {
-      window.location.href = ${safeUrl};
-    });
+    (function () {
+      let delay = 1500;
+      let checking = false;
+      const button = document.getElementById("retry-btn");
+      async function checkBackend() {
+        if (checking) return;
+        checking = true;
+        try {
+          const result = await window.companionDesktop?.checkBackendHealth?.();
+          if (result?.healthy) {
+            window.location.replace(${safeUrl});
+            return;
+          }
+        } catch (_) {
+          // Preserve Nikki's interactive retry control while the service recovers.
+        } finally {
+          checking = false;
+        }
+        if (button) button.textContent = "Retry";
+        setTimeout(checkBackend, delay);
+        delay = Math.min(Math.round(delay * 1.7), 30000);
+      }
+      button.addEventListener("click", function () { delay = 1000; void checkBackend(); });
+      void checkBackend();
+    })();
   </script>
 </body>
 </html>`;

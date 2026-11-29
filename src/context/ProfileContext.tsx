@@ -144,6 +144,47 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     void fetchProfile();
   }, [firebaseUser, authLoading, fetchProfile]);
 
+  // A transient outage can happen after Firebase has restored its durable
+  // session. Retry network and server failures only after the real backend
+  // health endpoint (including MongoDB) responds successfully. A 401 remains
+  // an authentication error and continues through the normal login flow.
+  useEffect(() => {
+    if (!firebaseUser || (error?.kind !== "network" && error?.kind !== "server")) return;
+    let active = true;
+    let delay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reconnect = async () => {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        let response: Response;
+        try {
+          response = await fetch("/api/health", {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+        const health = response.ok ? await response.json().catch(() => null) : null;
+        if (health?.data?.status === "ok" && health?.data?.database === "connected") {
+          if (active) await fetchProfile();
+          return;
+        }
+      } catch {
+        // Retry below; connectivity is determined by the backend health route.
+      }
+      if (!active) return;
+      timer = setTimeout(() => void reconnect(), delay);
+      delay = Math.min(Math.round(delay * 1.7), 30000);
+    };
+    timer = setTimeout(() => void reconnect(), delay);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [firebaseUser, error?.kind, fetchProfile]);
+
   const updateProfile = useCallback(async (payload: ProfileUpdatePayload): Promise<UserProfile> => {
     const res = await authFetch("/api/user/profile", {
       method: "PATCH",
