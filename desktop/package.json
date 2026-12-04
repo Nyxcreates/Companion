@@ -10,11 +10,12 @@
     "dev": "cross-env ELECTRON_RUN_AS_NODE= COMPANION_URL=http://localhost:3000 electron .",
     "test": "node test-desktop.mjs",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win"
+    "pack:zip": "electron-builder --win zip",
+    "dist": "electron-builder --win nsis"
   },
   "build": {
-    "appId": "com.companion.desktop",
-    "productName": "Companion",
+    "appId": "com.companion.nikki",
+    "productName": "Nikki",
     "asar": false,
     "electronDist": "node_modules/electron/dist",
     "directories": {
