@@ -277,9 +277,9 @@ export async function sendPushToUser(
         const error = err as { statusCode?: number; message?: string };
         const statusCode = error?.statusCode;
 
-        // 404 (Not Found) or 410 (Gone) indicate the subscription is no longer valid
-        if (statusCode === 404 || statusCode === 410) {
-          console.log(`[Companion pushService] Pruning expired subscription: ${sub.endpoint}`);
+        // 404/410 = expired; 401/403 = VAPID key mismatch or revoked token — prune so client re-subscribes
+        if (statusCode === 401 || statusCode === 403 || statusCode === 404 || statusCode === 410) {
+          console.log(`[Companion pushService] Pruning invalid subscription (${statusCode}): ${sub.endpoint.slice(0, 60)}...`);
           await PushSubscriptionModel.deleteOne({ _id: sub._id });
           removedCount++;
         } else {

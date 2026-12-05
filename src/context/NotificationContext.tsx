@@ -95,9 +95,31 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     const isDesktopShell = Boolean((window as unknown as { companionDesktop?: { isDesktop?: boolean } }).companionDesktop?.isDesktop);
     navigator.serviceWorker.ready
       .then(async (reg) => {
-        const sub = await reg.pushManager.getSubscription();
+        let sub = await reg.pushManager.getSubscription();
+        if (!firebaseUser || isDesktopShell) {
+          setIsPushSubscribed(Boolean(sub));
+          return;
+        }
+        // Check if existing subscription's applicationServerKey matches current server VAPID key
+        if (sub && sub.options?.applicationServerKey) {
+          try {
+            const res = await authFetch("/api/notifications/push");
+            const envelope = await parseApiResponse<{ publicKey: string }>(res);
+            const publicKey = envelope.data?.publicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+            if (publicKey) {
+              const expected = urlBase64ToUint8Array(publicKey);
+              const actual = new Uint8Array(sub.options.applicationServerKey);
+              const matches = expected.length === actual.length && expected.every((v, i) => v === actual[i]);
+              if (!matches) {
+                await sub.unsubscribe();
+                sub = null;
+              }
+            }
+          } catch {
+            // Keep existing sub if check fails
+          }
+        }
         setIsPushSubscribed(Boolean(sub));
-        if (!firebaseUser || isDesktopShell) return;
         if (sub) {
           const subJson = sub.toJSON ? sub.toJSON() : sub;
           await authFetch("/api/notifications/push", {
