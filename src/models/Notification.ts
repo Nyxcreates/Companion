@@ -20,6 +20,7 @@ export interface NotificationDocument extends Document {
   deliveryStatus: "pending" | "sending" | "delivered";
   deliveryChannel?: "push" | "desktop" | "web" | null;
   deliveredAt?: Date | null;
+  desktopDeliveredAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,6 +45,7 @@ const NotificationSchema = new Schema<NotificationDocument>(
     deliveryStatus: { type: String, enum: ["pending", "sending", "delivered"], default: "delivered", index: true },
     deliveryChannel: { type: String, enum: ["push", "desktop", "web", null], default: null },
     deliveredAt: { type: Date, default: null },
+    desktopDeliveredAt: { type: Date, default: null, index: true },
   },
   { timestamps: true }
 );

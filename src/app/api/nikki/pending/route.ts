@@ -54,20 +54,31 @@ export async function GET(request: NextRequest) {
 
     const cutoff = new Date(now.getTime() - 10 * 60_000);
     const [lastNudge, lastNotification, lastReminder] = await Promise.all([
-      NikkiNudgeModel.findOne({ firebaseUid: user.uid, deliveredAt: { $gte: cutoff } }).select("deliveredAt").lean(),
-      NotificationModel.findOne({ firebaseUid: user.uid, deliveryStatus: "delivered", deliveredAt: { $gte: cutoff } }).select("deliveredAt").lean(),
-      TimetableReminderModel.findOne({ firebaseUid: user.uid, $or: [{ initialSentAt: { $gte: cutoff } }, { lastNudgeAt: { $gte: cutoff } }] }).select("initialSentAt lastNudgeAt").lean(),
+      NikkiNudgeModel.findOne({ firebaseUid: user.uid, "metadata.desktopDeliveredAt": { $gte: cutoff } }).select("deliveredAt").lean(),
+      NotificationModel.findOne({ firebaseUid: user.uid, desktopDeliveredAt: { $gte: cutoff } }).select("desktopDeliveredAt").lean(),
+      TimetableReminderModel.findOne({ firebaseUid: user.uid, deliveryChannel: "desktop", $or: [{ initialSentAt: { $gte: cutoff } }, { lastNudgeAt: { $gte: cutoff } }] }).select("initialSentAt lastNudgeAt").lean(),
     ]);
     if (lastNudge || lastNotification || lastReminder) return NextResponse.json({ data: null });
 
+    const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60_000);
     const nudge = await NikkiNudgeModel.findOne({
       firebaseUid: user.uid,
-      $or: [{ status: "created" }, { status: "snoozed", snoozedUntil: { $lte: now } }],
+      $or: [
+        { status: "created" },
+        { status: "snoozed", snoozedUntil: { $lte: now } },
+        { status: "delivered", deliveredAt: { $gte: twoHoursAgo }, "metadata.deliveryChannel": "push", "metadata.desktopDeliveredAt": { $exists: false } },
+      ],
     }).sort({ createdAt: 1 }).lean();
     if (nudge && categoryEnabled(prefs, "nikki_supportive")) {
       const claimed = await NikkiNudgeModel.findOneAndUpdate(
-        { _id: nudge._id, firebaseUid: user.uid, status: nudge.status, ...(nudge.status === "snoozed" ? { snoozedUntil: { $lte: now } } : {}) },
-        { $set: { status: "delivered", deliveredAt: now, snoozedUntil: null, "metadata.deliveryChannel": "desktop", "metadata.deliverySkipReason": null } },
+        {
+          _id: nudge._id,
+          firebaseUid: user.uid,
+          status: nudge.status,
+          ...(nudge.status === "snoozed" ? { snoozedUntil: { $lte: now } } : {}),
+          ...(nudge.status === "delivered" ? { "metadata.desktopDeliveredAt": { $exists: false } } : {}),
+        },
+        { $set: { status: "delivered", deliveredAt: nudge.deliveredAt || now, snoozedUntil: null, "metadata.deliveryChannel": nudge.metadata?.deliveryChannel || "desktop", "metadata.desktopDeliveredAt": now, "metadata.deliverySkipReason": null } },
         { new: true }
       );
       if (claimed) {
@@ -121,14 +132,14 @@ export async function GET(request: NextRequest) {
 
     const notification = await NotificationModel.findOne({
       firebaseUid: user.uid,
-      deliveryStatus: "pending",
+      desktopDeliveredAt: null,
       dismissed: false,
       $or: [{ snoozedUntil: null }, { snoozedUntil: { $lte: now } }],
     }).sort({ createdAt: 1 }).lean();
     if (notification && categoryEnabled(prefs, notification.category)) {
       const claimed = await NotificationModel.findOneAndUpdate(
-        { _id: notification._id, firebaseUid: user.uid, deliveryStatus: "pending", dismissed: false, $or: [{ snoozedUntil: null }, { snoozedUntil: { $lte: now } }] },
-        { $set: { deliveryStatus: "delivered", deliveryChannel: "desktop", deliveredAt: now } },
+        { _id: notification._id, firebaseUid: user.uid, desktopDeliveredAt: null, dismissed: false, $or: [{ snoozedUntil: null }, { snoozedUntil: { $lte: now } }] },
+        { $set: { desktopDeliveredAt: now, deliveryStatus: "delivered", deliveryChannel: notification.deliveryChannel || "desktop", deliveredAt: notification.deliveredAt || now } },
         { new: true }
       );
       if (claimed) return NextResponse.json({ data: {

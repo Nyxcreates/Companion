@@ -120,8 +120,8 @@ if (!gotLock) {
 
 // Match electron-builder appId so Windows 10/11 toast notifications & shortcuts work properly
 if (process.platform === "win32" && typeof app.setAppUserModelId === "function") {
-  app.setAppUserModelId("com.companion.desktop");
-  log("APP", "setAppUserModelId before ready", "com.companion.desktop");
+  app.setAppUserModelId("com.companion.nikki");
+  log("APP", "setAppUserModelId before ready", "com.companion.nikki");
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
