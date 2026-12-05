@@ -38,7 +38,6 @@ interface NotificationContextValue {
   requestBrowserPermission: () => Promise<NotificationPermission | "unsupported">;
   subscribePush: () => Promise<boolean>;
   unsubscribePush: () => Promise<boolean>;
-  sendTestPush: () => Promise<{ success: boolean; message: string }>;
 }
 
 const NotificationContext = createContext<NotificationContextValue | null>(null);
@@ -90,13 +89,24 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   }, []);
 
-  // Check if current browser already has an active Web Push subscription
+  // Check if current browser already has an active Web Push subscription and sync to server
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    const isDesktopShell = Boolean((window as unknown as { companionDesktop?: { isDesktop?: boolean } }).companionDesktop?.isDesktop);
     navigator.serviceWorker.ready
-      .then((reg) => reg.pushManager.getSubscription())
-      .then((sub) => {
+      .then(async (reg) => {
+        const sub = await reg.pushManager.getSubscription();
         setIsPushSubscribed(Boolean(sub));
+        if (!firebaseUser || isDesktopShell) return;
+        if (sub) {
+          const subJson = sub.toJSON ? sub.toJSON() : sub;
+          await authFetch("/api/notifications/push", {
+            method: "POST",
+            body: JSON.stringify(subJson),
+          }).catch(() => {});
+        } else if ("Notification" in window && window.Notification.permission === "granted") {
+          await subscribePush();
+        }
       })
       .catch(() => {});
   }, [firebaseUser]);
@@ -387,43 +397,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   };
 
-  const sendTestPush = async (): Promise<{ success: boolean; message: string }> => {
-    try {
-      const res = await authFetch("/api/notifications/push/test", {
-        method: "POST",
-        body: JSON.stringify({
-          title: "Nikki ✨",
-          body: "Hey! Just confirming that my check-ins can reach you even when Companion is closed.",
-          url: "/dashboard",
-        }),
-      });
-      const envelope = await parseApiResponse<{
-        success: boolean;
-        sentCount: number;
-        reason?: string;
-      }>(res);
-
-      if (res.ok && envelope.data?.success) {
-        return {
-          success: true,
-          message: `Test check-in sent successfully to ${envelope.data.sentCount} active device(s)!`,
-        };
-      }
-      return {
-        success: false,
-        message:
-          envelope.data?.reason ||
-          envelope.error?.message ||
-          "Delivery failed. Check that notifications are allowed on your device.",
-      };
-    } catch (err) {
-      return {
-        success: false,
-        message: err instanceof Error ? err.message : "Test push delivery request failed.",
-      };
-    }
-  };
-
   const requestBrowserPermission = async (): Promise<NotificationPermission | "unsupported"> => {
     if (typeof window === "undefined" || !("Notification" in window)) {
       return "unsupported";
@@ -502,7 +475,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         requestBrowserPermission,
         subscribePush,
         unsubscribePush,
-        sendTestPush,
       }}
     >
       {children}

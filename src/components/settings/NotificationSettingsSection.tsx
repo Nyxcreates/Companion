@@ -105,13 +105,10 @@ export function NotificationSettingsSection() {
     pushLoading,
     subscribePush,
     unsubscribePush,
-    sendTestPush,
   } = useNotifications();
 
   const [isSaving, setIsSaving] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
-  const [testingPush, setTestingPush] = useState(false);
-  const [testPushFeedback, setTestPushFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
   // Native Android bridge detection
   const [isNativeApp, setIsNativeApp] = useState(false);
@@ -845,7 +842,7 @@ export function NotificationSettingsSection() {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {isDesktop ? (
                 <span className="max-w-xs text-xs text-ink-muted">
-                  Electron does not support browser Push API testing. Use the tray menu → Send test notification for Windows notifications.
+                  Windows native notifications are delivered automatically in the desktop app.
                 </span>
               ) : browserPermissionStatus === "unsupported" ? (
                 <span className="text-xs text-ink-muted italic">Unsupported in this browser</span>
@@ -860,57 +857,18 @@ export function NotificationSettingsSection() {
                   {browserPermissionStatus === "granted" ? "Activate Web Push" : "Enable Push Notifications"}
                 </Button>
               ) : (
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    isLoading={testingPush}
-                    onClick={async () => {
-                      setTestingPush(true);
-                      setTestPushFeedback(null);
-                      try {
-                        const res = await sendTestPush();
-                        setTestPushFeedback(res);
-                        setTimeout(() => setTestPushFeedback(null), 5000);
-                      } finally {
-                        setTestingPush(false);
-                      }
-                    }}
-                    className="text-xs flex items-center gap-1.5"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Send Test Push</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    isLoading={pushLoading}
-                    onClick={() => unsubscribePush()}
-                    className="text-xs text-ink-muted hover:text-rose-400"
-                  >
-                    Unsubscribe
-                  </Button>
-                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isLoading={pushLoading}
+                  onClick={() => unsubscribePush()}
+                  className="text-xs text-ink-muted hover:text-rose-400"
+                >
+                  Unsubscribe
+                </Button>
               )}
             </div>
           </div>
-
-          {testPushFeedback && (
-            <div
-              className={`rounded-lg p-2.5 text-xs flex items-center gap-2 ${
-                testPushFeedback.success
-                  ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-300"
-                  : "bg-amber-500/10 border border-amber-500/20 text-amber-300"
-              }`}
-            >
-              {testPushFeedback.success ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-              ) : (
-                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-              )}
-              <span>{testPushFeedback.message}</span>
-            </div>
-          )}
         </div>
       </div>
 

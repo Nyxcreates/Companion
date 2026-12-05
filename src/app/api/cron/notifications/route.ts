@@ -42,11 +42,13 @@ export async function POST(request: NextRequest) {
     await connectToDatabase();
     const now = new Date();
 
-    const [timetableResult, breakResult, subscribedUids] = await Promise.all([
+    const [timetableResult, breakResult, pushUids, desktopUids] = await Promise.all([
       dispatchDueTimetableReminders(),
       dispatchDueBreaks(),
       PushSubscriptionModel.distinct("firebaseUid") as Promise<string[]>,
+      UserModel.find({ desktopNotificationsLastSeenAt: { $ne: null } }).distinct("firebaseUid") as Promise<string[]>,
     ]);
+    const subscribedUids = Array.from(new Set([...pushUids, ...desktopUids]));
 
     let evaluatedUsers = 0;
     let notificationsGenerated = 0;
@@ -120,7 +122,7 @@ export async function POST(request: NextRequest) {
     }
 
     console.log(
-      `[Companion Cron] Run complete — evaluated:${evaluatedUsers} paused:${pausedUsers} autoResumed:${autoResumedUsers} nudgesSent:${nikkiNudgesSent}`
+      `[Companion Cron] Run complete — evaluated:${evaluatedUsers} paused:${pausedUsers} autoResumed:${autoResumedUsers} generated:${notificationsGenerated} nudgesSent:${nikkiNudgesSent} timetableSent:${timetableResult.sent} breakEndSent:${breakResult.endNotificationsSent}`
     );
 
     return NextResponse.json({

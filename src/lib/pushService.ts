@@ -170,14 +170,11 @@ export async function sendPushToUser(
 
   await connectToDatabase();
 
-  // A signed-in desktop client polls and receives these notifications natively.
-  // Avoid sending a second Web Push while that desktop poller is alive.
-  const desktopClient = await UserModel.findOne({
-    firebaseUid,
-    desktopNotificationsLastSeenAt: { $gte: new Date(Date.now() - 150_000) },
-  }).select("_id").lean();
-  if (desktopClient) {
-    return { success: false, reason: "DESKTOP_ACTIVE", sentCount: 0, removedCount: 0 };
+  // Resolve user timezone from options or UserModel profile so quiet hours are accurate
+  let effectiveTimezone = options.userTimezone;
+  if (!effectiveTimezone) {
+    const userDoc = await UserModel.findOne({ firebaseUid }).select("timezone").lean();
+    effectiveTimezone = userDoc?.timezone || "UTC";
   }
 
   // 1. Verify User Preferences (proactiveEnabled, pause, category opt-outs)
@@ -201,10 +198,10 @@ export async function sendPushToUser(
       };
     }
 
-    // Check quiet hours using user's timezone (passed in options or default UTC)
+    // Check quiet hours using user's timezone (passed in options or from UserModel)
     if (
       !options.bypassQuietHours &&
-      isWithinQuietHours(prefs.quietHoursStart, prefs.quietHoursEnd, options.userTimezone || "UTC")
+      isWithinQuietHours(prefs.quietHoursStart, prefs.quietHoursEnd, effectiveTimezone)
     ) {
       return {
         success: false,
@@ -234,7 +231,7 @@ export async function sendPushToUser(
   const subs = await PushSubscriptionModel.find({ firebaseUid });
   if (!subs || subs.length === 0) {
     return {
-      success: true,
+      success: false,
       reason: "NO_ACTIVE_SUBSCRIPTIONS",
       sentCount: 0,
       removedCount: 0,
@@ -300,5 +297,6 @@ export async function sendPushToUser(
     sentCount,
     removedCount,
     totalSubscriptions: subs.length,
+    ...(sentCount === 0 ? { reason: "ALL_SUBSCRIPTIONS_FAILED" } : {}),
   };
 }

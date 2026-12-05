@@ -689,7 +689,7 @@ test("Talk to Nikki uses acknowledged IPC and desktop Settings explains native t
   assert(preload.includes('ipcRenderer.invoke("companion:open-conversation"'), "Talk bridge should await main process");
   assert(page.includes("await window.companionDesktop.openMainConversation"), "Talk handler should await bridge result");
   assert(page.includes("setActionError(error instanceof Error"), "Talk errors should be visible in the bubble");
-  assert(settings.includes("Electron does not support browser Push API testing"), "Electron settings must explain browser push test limitation");
+  assert(settings.includes("Windows native notifications are delivered automatically"), "Electron settings must explain native desktop notifications");
 });
 
 test("Tray menu exposes Open log file", () => {
