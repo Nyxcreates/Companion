@@ -154,6 +154,7 @@ export interface NikkiContextSnapshot {
   hobbyRemindersEnabled: boolean;
   isUserExhausted: boolean;
   upcomingActivities: Array<{ title: string; start: string; end: string; type: string; minutesUntilStart: number }>;
+  activeBreak: { title: string; start: string; end: string; minutesSinceStart: number; minutesRemaining: number } | null;
   hobbyCandidates: Array<{ title: string; source: "schedule" | "goal"; start?: string; goalId?: string }>;
 
   // Schedule & Timetable
@@ -373,6 +374,7 @@ export async function buildNikkiContext(
   const unstartedStartedItems: UnstartedStartedItemContext[] = [];
   const missedActivities: MissedActivityContext[] = [];
   const upcomingActivities: Array<{ title: string; start: string; end: string; type: string; minutesUntilStart: number }> = [];
+  let activeBreak: { title: string; start: string; end: string; minutesSinceStart: number; minutesRemaining: number } | null = null;
   const hobbyCandidates: Array<{ title: string; source: "schedule" | "goal"; start?: string; goalId?: string }> = [];
   let completedActivitiesCountToday = 0;
   const hasScheduleToday = Boolean(scheduleDoc && scheduleDoc.items && scheduleDoc.items.length > 0);
@@ -402,14 +404,33 @@ export async function buildNikkiContext(
         hobbyCandidates.push({ title: item.title, source: "schedule", start: item.start });
       }
 
-      if (item.type !== "break" && item.type !== "free" && item.start) {
+      const isBreakItem =
+        item.type === "break" ||
+        /\b(lunch|dinner|breakfast|meal|cook|cooking|break|rest|snack|hydrate|water)\b/i.test(item.title || "");
+
+      if (item.start) {
         const [ih, im] = item.start.split(":").map(Number);
         const itemStartMins = ih * 60 + (im || 0);
         const minutesSinceStart = totalMinutes - itemStartMins;
         const minutesUntilStart = itemStartMins - totalMinutes;
 
-        // Upcoming activity starting in 5..25 minutes
-        if (minutesUntilStart >= 5 && minutesUntilStart <= 25 && status === "pending") {
+        // Track currently active scheduled break (e.g. 14:00-14:45 Lunch Break & Cooking)
+        if (isBreakItem && item.end && status !== "done" && status !== "skipped") {
+          const [bh, bm] = item.end.split(":").map(Number);
+          const breakEndMins = bh * 60 + (bm || 0);
+          if (totalMinutes >= itemStartMins && totalMinutes < breakEndMins) {
+            activeBreak = {
+              title: item.title,
+              start: item.start,
+              end: item.end,
+              minutesSinceStart,
+              minutesRemaining: breakEndMins - totalMinutes,
+            };
+          }
+        }
+
+        // Upcoming activity (including scheduled breaks) starting in 5..25 minutes
+        if (item.type !== "free" && minutesUntilStart >= 5 && minutesUntilStart <= 25 && status === "pending") {
           upcomingActivities.push({
             title: item.title,
             start: item.start,
@@ -418,6 +439,12 @@ export async function buildNikkiContext(
             minutesUntilStart,
           });
         }
+      }
+
+      if (item.type !== "break" && item.type !== "free" && item.start) {
+        const [ih, im] = item.start.split(":").map(Number);
+        const itemStartMins = ih * 60 + (im || 0);
+        const minutesSinceStart = totalMinutes - itemStartMins;
 
         // Item start time has passed (>= 1m ago) and not started, done, or skipped
         if (minutesSinceStart >= 1 && minutesSinceStart <= 240) {
@@ -473,6 +500,9 @@ export async function buildNikkiContext(
       }
     }
   }
+
+  // Sort missed activities by most recently ended first so Nikki addresses the latest block
+  missedActivities.sort((a, b) => a.minutesLate - b.minutesLate);
 
   // Process goals (Part 4A: all statuses, progress, deadlines)
   const allGoals: GoalContext[] = [];
@@ -876,6 +906,7 @@ export async function buildNikkiContext(
       return ["exhausted", "tired", "overwhelmed"].includes(e.emotion.toLowerCase()) && ageHours <= 4;
     }),
     upcomingActivities,
+    activeBreak,
     hobbyCandidates: [
       ...hobbyCandidates,
       ...allGoalDocs

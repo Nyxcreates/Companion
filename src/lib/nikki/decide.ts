@@ -238,19 +238,60 @@ export function decideNikkiNudge(
     const missed = context.missedActivities[0];
     const idempotencyKey = `${context.firebaseUid}:activity_missed:${context.localDate}:${missed.start}`;
 
-    const alreadySentForThis = context.lastNudge?.idempotencyKey === idempotencyKey;
+    const alreadySentForThis =
+      context.lastNudge?.idempotencyKey === idempotencyKey ||
+      Boolean(context.recentNudgesToday?.some((n) => n.idempotencyKey === idempotencyKey));
     if (!alreadySentForThis) {
+      const nextActivity = context.scheduleItems.find((s) => {
+        if (!s.start || s.status === "done" || s.status === "skipped") return false;
+        const [sh, sm] = s.start.split(":").map(Number);
+        return sh * 60 + (sm || 0) > context.totalMinutes;
+      });
       return {
         shouldSpeak: true,
         trigger: "activity_missed",
         priorityScore: 90,
         idempotencyKey,
-        reason: `Scheduled activity '${missed.title}' ended ~${missed.minutesLate}m ago without completion; check in supportively.`,
+        reason: `Scheduled activity '${missed.title}' ended ~${missed.minutesLate}m ago without completion; check in supportively${context.activeBreak ? ` during '${context.activeBreak.title}'` : ""}.`,
         triggerContext: {
           activityTitle: missed.title,
           start: missed.start,
           end: missed.end,
           minutesLate: missed.minutesLate,
+          activeBreak: context.activeBreak || null,
+          nextActivity: nextActivity ? { title: nextActivity.title, start: nextActivity.start, end: nextActivity.end } : null,
+          pendingTasksCount: context.pendingTasks.length,
+        },
+      };
+    }
+  }
+
+  // 3b. TRIGGER: active scheduled break (e.g. Lunch Break & Cooking)
+  if (context.activeBreak) {
+    const br = context.activeBreak;
+    const idempotencyKey = `${context.firebaseUid}:scheduled_break:${context.localDate}:${br.start}`;
+    const alreadySentForBreak =
+      context.lastNudge?.idempotencyKey === idempotencyKey ||
+      Boolean(context.recentNudgesToday?.some((n) => n.idempotencyKey === idempotencyKey));
+    if (!alreadySentForBreak) {
+      const nextActivity = context.scheduleItems.find((s) => {
+        if (!s.start || s.status === "done" || s.status === "skipped") return false;
+        const [sh, sm] = s.start.split(":").map(Number);
+        return sh * 60 + (sm || 0) >= context.totalMinutes;
+      });
+      return {
+        shouldSpeak: true,
+        trigger: "long_session",
+        priorityScore: 87,
+        idempotencyKey,
+        reason: `Scheduled break '${br.title}' is active (${br.start}-${br.end}); remind user to eat, hydrate, and rest.`,
+        triggerContext: {
+          isScheduledBreak: true,
+          breakTitle: br.title,
+          breakStart: br.start,
+          breakEnd: br.end,
+          minutesRemaining: br.minutesRemaining,
+          nextActivity: nextActivity ? { title: nextActivity.title, start: nextActivity.start } : null,
         },
       };
     }

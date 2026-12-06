@@ -250,7 +250,7 @@ export default function FloatingNikkiPage() {
 
   // Poll /api/nikki/nudge?evaluate=1
   const pollPendingNudge = useCallback(async () => {
-    if (!firebaseUser || !navigator.onLine || Boolean(window.companionDesktop)) return;
+    if (!firebaseUser || !navigator.onLine) return;
     try {
       const tz = encodeURIComponent(getTimezone());
       const res = await authFetch(`/api/nikki/nudge?evaluate=1&timezone=${tz}`);
@@ -401,7 +401,6 @@ export default function FloatingNikkiPage() {
   useEffect(() => {
     if (
       !firebaseUser ||
-      window.companionDesktop ||
       overlayState.paused ||
       overlayState.dnd ||
       !overlayState.visible ||

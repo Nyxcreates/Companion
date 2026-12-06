@@ -865,11 +865,14 @@ Context: Task '${ctx.taskTitle || "your task"}' deadline is approaching in about
 Task: Check in supportively on whether they are in a good flow or need to break it down.
 Strictness: ${context.strictness}.`;
 
-    case "activity_missed":
-      return `Scenario: Planned activity missed.
-Context: Scheduled activity '${ctx.activityTitle || "your activity"}' passed its scheduled window (${ctx.start}-${ctx.end}) without completion (~${ctx.minutesLate || 30}m late).
-Task: Check in with zero guilt or shame. Ask supportively if they'd like to reschedule for later or drop it for today.
+    case "activity_missed": {
+      const activeBreak = ctx.activeBreak as { title?: string; start?: string; end?: string } | null;
+      const nextAct = ctx.nextActivity as { title?: string; start?: string } | null;
+      return `Scenario: Planned activity missed / catch-up check-in.
+Context: Scheduled activity '${ctx.activityTitle || "your activity"}' (${ctx.start}-${ctx.end}) ended ~${ctx.minutesLate || 30}m ago without being marked done.${activeBreak ? ` Right now is '${activeBreak.title}' (${activeBreak.start}-${activeBreak.end}).` : ""}${nextAct ? ` Next up: '${nextAct.title}' at ${nextAct.start}.` : ""} Remaining pending tasks: ${ctx.pendingTasksCount ?? 0}.
+Task: Check in warmly with zero guilt. Ask what they managed to complete from '${ctx.activityTitle || "that block"}'${activeBreak ? `, remind them to take their '${activeBreak.title}' and ask if they've eaten or had water` : ""}, and offer to help reorganize the rest of their timetable if they're behind.
 Strictness: ${context.strictness}.`;
+    }
 
     case "no_timetable":
       return `Scenario (1): No timetable today.
