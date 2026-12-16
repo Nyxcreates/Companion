@@ -154,6 +154,8 @@ let lastDesktopPollErrorAt = 0;
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
 let isQuitting = false;
 let focusNikkiAfterStartup = false;
+const isStartupLaunch =
+  process.argv.includes("--startup") || process.argv.includes("--hidden");
 
 /** Whether Nikki overlay is currently shown in the renderer. */
 let nikkiVisible = true;
@@ -545,6 +547,11 @@ app.whenReady().then(async () => {
   // Set up session watcher for auth/online status
   sessionWatcher = new SessionWatcher(null);
 
+  if (!isStartupLaunch) {
+    createMainWindow();
+    sessionWatcher.setWindow(mainWindow);
+  }
+
   // Set up opt-in local powerMonitor long-session tracker (OFF by default)
   localSessionMonitor = new LocalSessionMonitor({
     getSystemIdleTime: () =>
@@ -584,8 +591,14 @@ app.whenReady().then(async () => {
   }
 });
 
-// Every second launch focuses Nikki without opening a main Companion window.
-app.on("second-instance", () => {
+// Open main Companion window and bring Nikki forward on normal second launch.
+app.on("second-instance", (_event, argv) => {
+  if (Array.isArray(argv) && (argv.includes("--startup") || argv.includes("--hidden"))) {
+    if (floatingManager) bringNikkiToFront();
+    else focusNikkiAfterStartup = true;
+    return;
+  }
+  showWindow();
   if (floatingManager) bringNikkiToFront();
   else focusNikkiAfterStartup = true;
 });
