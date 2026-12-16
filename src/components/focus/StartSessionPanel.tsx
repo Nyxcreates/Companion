@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { LoadingState } from "@/components/ui/LoadingState";
@@ -20,26 +20,50 @@ import type { FocusSessionSummary } from "@/types/focus";
 interface StartSessionPanelProps {
   /** When Focus Mode was opened from a Task's own "Start Focus" link, this pre-selects that task and skips the picker. */
   initialTaskId: string | null;
+  initialTaskTitle?: string | null;
+  autoStart?: boolean;
   onStarted: (session: FocusSessionSummary) => void;
 }
 
-export function StartSessionPanel({ initialTaskId, onStarted }: StartSessionPanelProps) {
+export function StartSessionPanel({ initialTaskId, initialTaskTitle = null, autoStart = false, onStarted }: StartSessionPanelProps) {
   const { showToast } = useToast();
   const [task, setTask] = useState<TaskSummary | null>(null);
-  const [loadingInitialTask, setLoadingInitialTask] = useState(Boolean(initialTaskId));
+  const [loadingInitialTask, setLoadingInitialTask] = useState(Boolean(initialTaskId || (autoStart && initialTaskTitle)));
   const [durationSeconds, setDurationSeconds] = useState(FOCUS_DURATION_PRESETS[1].seconds);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [beforeLine] = useState(() => pickBeforeFocusLine());
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
-    if (!initialTaskId) return;
+    if (!initialTaskId && !(autoStart && initialTaskTitle)) return;
     let cancelled = false;
     (async () => {
       try {
-        const res = await authFetch(`/api/tasks/${initialTaskId}`, { method: "GET" });
-        const { data } = await parseApiResponse<TaskSummary>(res);
-        if (!cancelled) setTask(data ?? null);
+        if (initialTaskId) {
+          const res = await authFetch(`/api/tasks/${initialTaskId}`, { method: "GET" });
+          const { data } = await parseApiResponse<TaskSummary>(res);
+          if (!cancelled) setTask(data ?? null);
+          return;
+        }
+        if (initialTaskTitle) {
+          const listRes = await authFetch("/api/tasks", { method: "GET" });
+          const listJson = await parseApiResponse<TaskSummary[]>(listRes);
+          const normalized = initialTaskTitle.trim().toLowerCase();
+          const match = (listJson.data || []).find(
+            (t) => t.status !== "COMPLETED" && t.title.trim().toLowerCase() === normalized
+          );
+          if (match) {
+            if (!cancelled) setTask(match);
+            return;
+          }
+          const createRes = await authFetch("/api/tasks", {
+            method: "POST",
+            body: JSON.stringify({ title: initialTaskTitle.trim(), priority: "MEDIUM" }),
+          });
+          const created = await parseApiResponse<TaskSummary>(createRes);
+          if (!cancelled) setTask(created.data ?? null);
+        }
       } catch {
         if (!cancelled) setTask(null);
       } finally {
@@ -49,7 +73,13 @@ export function StartSessionPanel({ initialTaskId, onStarted }: StartSessionPane
     return () => {
       cancelled = true;
     };
-  }, [initialTaskId]);
+  }, [initialTaskId, initialTaskTitle, autoStart]);
+
+  useEffect(() => {
+    if (!autoStart || loadingInitialTask || !task || autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    void handleStart();
+  });
 
   async function handleStart() {
     if (!task) return;

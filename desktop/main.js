@@ -871,6 +871,7 @@ function registerIPC() {
   });
 
   ipcMain.on("companion:floating-move-start", (_event, coords) => {
+    floatingManager?.beginMove?.();
     log("DRAG", "start", coords, floatingManager?.window?.getBounds?.());
   });
   ipcMain.on("companion:floating-move-end", () => {
@@ -966,11 +967,21 @@ function registerIPC() {
       const conversationId = payload?.conversationId;
       const currentUrl = mainWindow.webContents.getURL() || "";
       const base = COMPANION_URL.replace(/\/$/, "");
-      const targetUrl = payload?.loginRequired
+      let targetUrl = payload?.loginRequired
         ? `${base}/login`
         : conversationId
           ? `${base}/dashboard?conversationId=${encodeURIComponent(conversationId)}`
           : `${base}/dashboard`;
+      if (typeof payload?.path === "string" && payload.path.startsWith("/")) {
+        try {
+          const candidate = new URL(payload.path, base);
+          if (candidate.origin === new URL(base).origin) {
+            targetUrl = candidate.href;
+          }
+        } catch {
+          // Keep default targetUrl if path is malformed
+        }
+      }
       if (currentUrl !== targetUrl) {
         if (pendingMainNavigation?.url === targetUrl) {
           await pendingMainNavigation.promise;
@@ -992,7 +1003,9 @@ function registerIPC() {
       }
       if (conversationId && currentUrl.includes("/dashboard")) mainWindow.webContents.send("companion:open-conversation-id", conversationId);
       mainWindow.webContents.focus();
-      mainWindow.webContents.executeJavaScript(`(() => { let tries = 0; const focus = () => { const input = document.querySelector('[aria-label="Message"]'); if (input) { input.focus(); return; } if (++tries < 20) setTimeout(focus, 500); }; focus(); })()`).catch((error) => log("WARN", "Chat input focus failed", error));
+      if (targetUrl.includes("/dashboard")) {
+        mainWindow.webContents.executeJavaScript(`(() => { let tries = 0; const focus = () => { const input = document.querySelector('[aria-label="Message"]'); if (input) { input.focus(); return; } if (++tries < 20) setTimeout(focus, 500); }; focus(); })()`).catch((error) => log("WARN", "Chat input focus failed", error));
+      }
       return { ok: true };
     }
     return { ok: false, error: "Companion window could not be opened." };

@@ -203,6 +203,7 @@ class FloatingManager {
     this._intentionalHide = false;
     this._usingFallbackPage = false;
     this._displayListenersAttached = false;
+    this._isDragging = false;
   }
 
   /**
@@ -563,6 +564,10 @@ class FloatingManager {
     this._fullscreenTimer = setInterval(poll, 3500);
   }
 
+  beginMove() {
+    this._isDragging = true;
+  }
+
   /**
    * Move window by (dx, dy) from a renderer drag gesture and persist position.
    */
@@ -584,22 +589,34 @@ class FloatingManager {
       width,
       height,
       display.workArea,
-      true
+      false
     );
 
     this.window.setBounds({ ...clamped, width, height });
   }
 
   finishMove() {
+    this._isDragging = false;
     if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
     const display = screen.getDisplayNearestPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
-    this._savePosition(bounds.x, bounds.y, display.id);
-    console.log(`[Floating] drag end bounds=${JSON.stringify(bounds)} display=${display.id}`);
+    const snapped = clampPositionToWorkArea(
+      bounds.x,
+      bounds.y,
+      bounds.width,
+      bounds.height,
+      display.workArea,
+      true
+    );
+    if (snapped.x !== bounds.x || snapped.y !== bounds.y) {
+      this.window.setBounds({ ...snapped, width: bounds.width, height: bounds.height });
+    }
+    this._savePosition(snapped.x, snapped.y, display.id);
+    console.log(`[Floating] drag end bounds=${JSON.stringify({ ...snapped, width: bounds.width, height: bounds.height })} display=${display.id}`);
   }
 
   setContentSize(width, height) {
-    if (!this.window || this.window.isDestroyed()) return;
+    if (!this.window || this.window.isDestroyed() || this._isDragging) return;
     const bounds = this.window.getBounds();
     const nextWidth = Math.max(MIN_CONTENT_SIZE, Math.min(380, Math.ceil(width)));
     const nextHeight = Math.max(MIN_CONTENT_SIZE, Math.min(700, Math.ceil(height)));

@@ -11,6 +11,8 @@ function FocusPageContent() {
   const { ready } = useAppGuard("dashboard");
   const searchParams = useSearchParams();
   const initialTaskId = searchParams.get("taskId");
+  const initialTaskTitle = searchParams.get("title");
+  const autoStart = searchParams.get("autostart") === "1";
 
   if (!ready) {
     return (
@@ -23,7 +25,7 @@ function FocusPageContent() {
   return (
     <AppShell>
       <div className="mx-auto max-w-2xl">
-        <FocusExperience initialTaskId={initialTaskId} />
+        <FocusExperience initialTaskId={initialTaskId} initialTaskTitle={initialTaskTitle} autoStart={autoStart} />
       </div>
     </AppShell>
   );

@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld("companionDesktop", {
         : {
             conversationId: typeof payload?.conversationId === "string" ? payload.conversationId : null,
             nudgeId: typeof payload?.nudgeId === "string" ? payload.nudgeId : null,
+            path: typeof payload?.path === "string" ? payload.path : null,
             loginRequired: Boolean(payload?.loginRequired),
           };
     return ipcRenderer.invoke("companion:open-conversation", normalized);

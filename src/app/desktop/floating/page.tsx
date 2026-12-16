@@ -152,6 +152,7 @@ export default function FloatingNikkiPage() {
   });
   const [isHovered, setIsHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [isActing, setIsActing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -210,7 +211,7 @@ export default function FloatingNikkiPage() {
     observer.observe(root);
     requestAnimationFrame(resize);
     return () => observer.disconnect();
-  }, [authLoading, firebaseUser, nudge, menuOpen, overlayState.minimized, isHovered, actionError]);
+  }, [authLoading, firebaseUser, nudge, menuOpen, snoozeOpen, overlayState.minimized, isHovered, actionError]);
 
   // Report auth state directly from floating window so it works even if main window is closed
   useEffect(() => {
@@ -514,9 +515,31 @@ export default function FloatingNikkiPage() {
           return;
         }
 
-        const conversationId = typeof nudge?.metadata?.conversationId === "string"
+        let conversationId = typeof nudge?.metadata?.conversationId === "string"
           ? nudge.metadata.conversationId
           : undefined;
+
+        if (!conversationId && nudge) {
+          try {
+            const res = await authFetch("/api/nikki/nudge/action", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "talk",
+                nudgeId: nudge.id || undefined,
+                trigger: nudge.trigger || "general_checkin",
+                message: nudge.message || undefined,
+                metadata: nudge.metadata || {},
+                timezone: getTimezone(),
+              }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json?.data?.conversationId) {
+              conversationId = json.data.conversationId as string;
+            }
+          } catch {
+            // Fall back to opening the existing Companion chat
+          }
+        }
 
         if (window.companionDesktop?.openMainConversation) {
           const result = await window.companionDesktop.openMainConversation({
@@ -531,6 +554,7 @@ export default function FloatingNikkiPage() {
         }
         setNudge(null);
         setMenuOpen(false);
+        setSnoozeOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Couldn't open Companion. Try Open Companion from the tray.");
       } finally {
@@ -551,13 +575,15 @@ export default function FloatingNikkiPage() {
       const activeNudge = nudge;
       try {
         if (!firebaseUser) throw new Error("Sign in to snooze this reminder.");
+        const snoozeMins = typeof minutes === "number" ? minutes : 25;
         const res = await authFetch("/api/nikki/nudge/action", {
           method: "POST",
           body: JSON.stringify({
             action: "snooze",
             nudgeId: activeNudge?.id || undefined,
             trigger: activeNudge?.trigger || "general_checkin",
-            minutes: 25,
+            metadata: activeNudge?.metadata || {},
+            minutes: snoozeMins,
             timezone: getTimezone(),
           }),
         });
@@ -581,6 +607,7 @@ export default function FloatingNikkiPage() {
         lastSeenNudgeIdRef.current = null;
         setNudge(null);
         setMenuOpen(false);
+        setSnoozeOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Snooze failed — check connection.");
       } finally {
@@ -616,6 +643,69 @@ export default function FloatingNikkiPage() {
         setMenuOpen(false);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Could not acknowledge reminder.");
+      } finally {
+        setIsActing(false);
+      }
+    },
+    [firebaseUser, isActing, nudge]
+  );
+
+  const handleDoingNow = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (isActing) return;
+      console.info("[Nikki UI] button click: Doing Now");
+      setIsActing(true);
+      setActionError(null);
+      const activeNudge = nudge;
+      try {
+        if (!firebaseUser) {
+          if (window.companionDesktop?.openMainConversation) {
+            await window.companionDesktop.openMainConversation({ loginRequired: true });
+          } else {
+            window.open("/login", "_blank");
+          }
+          return;
+        }
+        const meta = (activeNudge?.metadata || {}) as Record<string, unknown>;
+        const taskId = typeof meta.taskId === "string" ? meta.taskId : typeof meta.targetId === "string" ? meta.targetId : undefined;
+        const itemTitle =
+          (typeof meta.itemTitle === "string" && meta.itemTitle) ||
+          (typeof meta.taskTitle === "string" && meta.taskTitle) ||
+          (typeof meta.targetTitle === "string" && meta.targetTitle) ||
+          (typeof meta.activityTitle === "string" && meta.activityTitle) ||
+          undefined;
+
+        if (activeNudge) {
+          await authFetch("/api/nikki/nudge/action", {
+            method: "POST",
+            body: JSON.stringify({
+              action: "start",
+              nudgeId: activeNudge.id || undefined,
+              trigger: activeNudge.trigger || "timetable_unstarted",
+              metadata: meta,
+              timezone: getTimezone(),
+            }),
+          }).catch(() => {});
+        }
+
+        const params = new URLSearchParams({ autostart: "1" });
+        if (taskId) params.set("taskId", taskId);
+        if (itemTitle) params.set("title", itemTitle);
+        const focusPath = `/focus?${params.toString()}`;
+
+        if (window.companionDesktop?.openMainConversation) {
+          const result = await window.companionDesktop.openMainConversation({ path: focusPath });
+          if (!result?.ok) throw new Error(result?.error || "Companion could not be opened.");
+        } else {
+          window.open(focusPath, "_blank");
+        }
+        clearLocalSnoozeTimer();
+        setNudge(null);
+        setMenuOpen(false);
+        setSnoozeOpen(false);
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Could not start Focus Mode.");
       } finally {
         setIsActing(false);
       }
@@ -733,12 +823,41 @@ export default function FloatingNikkiPage() {
                 <button
                   type="button"
                   disabled={isActing}
-                  onClick={(e) => handleSnooze(e, 25)}
-                  className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+                  onClick={handleDoingNow}
+                  className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-emerald-200 hover:bg-white/10 disabled:opacity-50"
                 >
-                  <Clock className="h-3.5 w-3.5 text-sky-300" />
-                  Snooze 25 min
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
+                  Doing Now
                 </button>
+                <div className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    disabled={isActing}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSnoozeOpen((open) => !open);
+                    }}
+                    className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-sky-300" />
+                    Snooze
+                  </button>
+                  {snoozeOpen && (
+                    <div className="flex items-center gap-1 px-1.5 pb-1">
+                      {[10, 25, 30].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          disabled={isActing}
+                          onClick={(e) => handleSnooze(e, mins)}
+                          className="flex-1 rounded-lg border border-white/15 bg-white/5 py-1 text-[10px] font-medium text-sky-200 hover:bg-white/15 disabled:opacity-50"
+                        >
+                          {mins}m
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={isActing}
@@ -778,9 +897,53 @@ export default function FloatingNikkiPage() {
               exit={{ opacity: 0, x: 6, scale: 0.97 }}
               onMouseEnter={handleMouseEnterInteractive}
               onMouseLeave={handleMouseLeaveInteractive}
-              className="pointer-events-auto mb-1 max-w-[190px] rounded-xl border border-white/15 bg-slate-950/90 px-3 py-2 text-[11px] leading-snug text-white shadow-lg backdrop-blur-md"
+              className="pointer-events-auto mb-1 max-w-[230px] rounded-xl border border-white/15 bg-slate-950/90 px-3 py-2 text-[11px] leading-snug text-white shadow-lg backdrop-blur-md"
             >
-              {nudge.message}
+              <p>{nudge.message}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={handleTalkToNikki}
+                  className="rounded-lg bg-violet-500/85 px-2 py-1 text-[10px] font-medium text-white hover:bg-violet-400 disabled:opacity-50"
+                >
+                  Talk to me
+                </button>
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={handleDoingNow}
+                  className="rounded-lg bg-emerald-500/25 border border-emerald-400/35 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/35 disabled:opacity-50"
+                >
+                  Doing Now
+                </button>
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSnoozeOpen((open) => !open);
+                  }}
+                  className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-medium text-sky-200 hover:bg-white/20 disabled:opacity-50"
+                >
+                  Snooze
+                </button>
+              </div>
+              {snoozeOpen && (
+                <div className="mt-1.5 flex items-center gap-1">
+                  {[10, 25, 30].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      disabled={isActing}
+                      onClick={(e) => handleSnooze(e, mins)}
+                      className="flex-1 rounded-md border border-white/15 bg-white/5 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-white/15 disabled:opacity-50"
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>

@@ -68,8 +68,8 @@ export interface CompanionDesktopAPI {
   /** Clear delivery dedupe after a reminder is snoozed so it can reappear. */
   releaseFloatingReminder?: (key: string) => void;
 
-  /** Open the main Companion conversation window (optionally focused on a new conversation or nudge). */
-  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; loginRequired?: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  /** Open the main Companion conversation window (optionally focused on a new conversation, nudge, or path). */
+  openMainConversation: (payload?: string | { conversationId?: string; nudgeId?: string; path?: string; loginRequired?: boolean }) => Promise<{ ok: boolean; error?: string }>;
 
   /** Read desktop-specific settings (autoLaunch, floatingVisible, longSessionEnabled, longSessionIntervalMinutes). */
   getDesktopSettings?: () => Promise<{

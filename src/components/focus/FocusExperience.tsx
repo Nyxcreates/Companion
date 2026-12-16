@@ -12,6 +12,8 @@ import type { FocusSessionSummary } from "@/types/focus";
 
 interface FocusExperienceProps {
   initialTaskId: string | null;
+  initialTaskTitle?: string | null;
+  autoStart?: boolean;
 }
 
 /**
@@ -21,7 +23,7 @@ interface FocusExperienceProps {
  * returning to idle after a finished session, so the history list
  * refetches without any polling.
  */
-export function FocusExperience({ initialTaskId }: FocusExperienceProps) {
+export function FocusExperience({ initialTaskId, initialTaskTitle = null, autoStart = false }: FocusExperienceProps) {
   const [recovering, setRecovering] = useState(true);
   const [session, setSession] = useState<FocusSessionSummary | null>(null);
   const [result, setResult] = useState<FocusSessionSummary | null>(null);
@@ -73,7 +75,12 @@ export function FocusExperience({ initialTaskId }: FocusExperienceProps) {
 
   return (
     <div className="flex flex-col gap-8">
-      <StartSessionPanel initialTaskId={initialTaskId} onStarted={setSession} />
+      <StartSessionPanel
+        initialTaskId={initialTaskId}
+        initialTaskTitle={initialTaskTitle}
+        autoStart={autoStart}
+        onStarted={setSession}
+      />
       <FocusHistoryList refreshKey={historyRefreshKey} />
     </div>
   );

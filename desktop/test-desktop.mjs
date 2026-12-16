@@ -712,8 +712,9 @@ test("Floating route has no chat input and exposes avatar-contextual reminder ac
   assert(source.includes("/api/nikki/nudge/action"), "Should post reminder actions to /api/nikki/nudge/action");
   assert(source.includes("/api/nikki/nudge?evaluate=1"), "Should poll /api/nikki/nudge?evaluate=1 for proactive reminders");
   assert(source.includes("handleAvatarClick"), "Avatar click should toggle the interaction menu");
-  assert(source.includes("Talk to Nikki"), "Menu should render Talk to Nikki");
-  assert(source.includes("Snooze 25 min"), "Menu should render a 25-minute snooze for reminders");
+  assert(source.includes("Talk to Nikki") && source.includes("Talk to me"), "Menu/bubble should render Talk to Nikki / Talk to me");
+  assert(source.includes("[10, 25, 30]"), "Reminder should render 10, 25, and 30-minute snooze options");
+  assert(source.includes("Doing Now"), "Reminder should render Doing Now");
   assert(source.includes("Done"), "Menu should render Done for reminders");
   assert(source.includes("Hide"), "Menu should render Hide");
   assert(source.includes("{nudge && ("), "Snooze and Done should only appear for an active reminder");
