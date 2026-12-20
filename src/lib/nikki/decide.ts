@@ -297,6 +297,52 @@ export function decideNikkiNudge(
     }
   }
 
+  // 3c. TRIGGER: upcoming_activity / approaching study block (5–25 min before start)
+  // Evaluated in Priority 1 so timetable reminders are never starved by older backlog nudges.
+  if (context.upcomingActivities.length > 0) {
+    const upcoming = context.upcomingActivities[0];
+    const isStudy = /\b(study|revision|revise|homework|assignment|exam|class|lecture|focus|read|practice)\b/i.test(
+      upcoming.title
+    ) || upcoming.type === "focus" || upcoming.type === "study";
+
+    if (isStudy && context.studyRemindersEnabled !== false && !context.isUserExhausted) {
+      const idempotencyKey = `${context.firebaseUid}:study_reminder:${context.localDate}:${upcoming.start}`;
+      if (!hasNudgeKeyToday(context, idempotencyKey)) {
+        return {
+          shouldSpeak: true,
+          trigger: "study_reminder",
+          priorityScore: 86,
+          idempotencyKey,
+          reason: `Upcoming study block '${upcoming.title}' starts in ${upcoming.minutesUntilStart}m.`,
+          triggerContext: {
+            itemTitle: upcoming.title,
+            itemStart: upcoming.start,
+            itemEnd: upcoming.end,
+            minutesUntilStart: upcoming.minutesUntilStart,
+          },
+        };
+      }
+    } else {
+      const idempotencyKey = `${context.firebaseUid}:upcoming_activity:${context.localDate}:${upcoming.start}`;
+      if (!hasNudgeKeyToday(context, idempotencyKey)) {
+        return {
+          shouldSpeak: true,
+          trigger: "upcoming_activity",
+          priorityScore: 84,
+          idempotencyKey,
+          reason: `Upcoming scheduled activity '${upcoming.title}' starts in ${upcoming.minutesUntilStart}m.`,
+          triggerContext: {
+            itemTitle: upcoming.title,
+            itemStart: upcoming.start,
+            itemEnd: upcoming.end,
+            minutesUntilStart: upcoming.minutesUntilStart,
+            activityType: upcoming.type,
+          },
+        };
+      }
+    }
+  }
+
   // 4. TRIGGER: timetable_unstarted
   // Scheduled item start time has passed and has not been marked started, done, or skipped.
   // Enforces cap of 3 reminders per item/day, exact snooze timing, and 10-min min gap.
@@ -486,15 +532,14 @@ export function decideNikkiNudge(
   }
 
   // 8. TRIGGER: no_timetable
-  // User has no timetable today, between 08:30 and 13:30
+  // User has no timetable today, between 08:30 and 16:00
   if (
     !context.hasScheduleToday &&
     context.totalMinutes >= 8 * 60 + 30 &&
-    context.totalMinutes <= 13 * 60 + 30
+    context.totalMinutes <= 16 * 60
   ) {
     const idempotencyKey = `${context.firebaseUid}:no_timetable:${context.localDate}`;
-    const alreadySentToday = context.lastNudge?.trigger === "no_timetable" &&
-      isSameDay(context.lastNudge.createdAt, context.localDate);
+    const alreadySentToday = hasNudgeKeyToday(context, idempotencyKey) || hasNudgeTriggerToday(context, "no_timetable");
 
     if (!alreadySentToday) {
       return {
@@ -522,8 +567,7 @@ export function decideNikkiNudge(
     context.totalMinutes <= eveningEndMins
   ) {
     const idempotencyKey = `${context.firebaseUid}:evening_checkin:${context.localDate}`;
-    const alreadySentToday = context.lastNudge?.trigger === "evening_checkin" &&
-      isSameDay(context.lastNudge.createdAt, context.localDate);
+    const alreadySentToday = hasNudgeKeyToday(context, idempotencyKey) || hasNudgeTriggerToday(context, "evening_checkin");
 
     if (!alreadySentToday) {
       return {
@@ -685,7 +729,12 @@ export function decideNikkiNudge(
           progressPercent: (d.details?.progressPercent as number | null) ?? null,
         }));
 
-  if (detectedNeglectedGoals.length > 0) {
+  // Suggest active long-term goal during a real free slot (>= 25m) or when not in a scheduled block
+  const hasFreeSlotForGoal =
+    !context.isCurrentlyInScheduledBlock &&
+    (context.freeSlotMinutesUntilNext === null || context.freeSlotMinutesUntilNext >= 25);
+
+  if (detectedNeglectedGoals.length > 0 && hasFreeSlotForGoal) {
     // Sort: HIGH priority first, then by days since updated (most neglected first)
     const sortedNeglected = [...detectedNeglectedGoals].sort((a, b) => {
       const priorityOrder: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
@@ -696,7 +745,9 @@ export function decideNikkiNudge(
     });
     const goal = sortedNeglected[0];
     const idempotencyKey = `${context.firebaseUid}:goal_neglected:${goal.id}:${context.localDate}`;
-    const alreadySentToday = context.lastNudge?.idempotencyKey === idempotencyKey;
+    const alreadySentToday =
+      hasNudgeKeyToday(context, idempotencyKey) ||
+      hasNudgeTriggerToday(context, "goal_neglected");
 
     if (!alreadySentToday) {
       const isCaringFrustration = goal.avoidCount >= 2;
@@ -716,6 +767,7 @@ export function decideNikkiNudge(
           daysSinceUpdated: goal.daysSinceUpdated,
           avoidCount: goal.avoidCount,
           isCaringFrustration,
+          freeSlotMinutes: context.freeSlotMinutesUntilNext,
           progressPercent: (goal as { progressPercent?: number | null }).progressPercent ?? null,
         },
       };
@@ -997,6 +1049,23 @@ export function decideNikkiNudge(
     shouldSpeak: false,
     reason: "No trigger conditions met at this time.",
   };
+}
+
+function hasNudgeKeyToday(context: NikkiContextSnapshot, key: string): boolean {
+  if (!key) return false;
+  if (context.lastNudge?.idempotencyKey === key) return true;
+  return Boolean(context.recentNudgesToday?.some((n) => n.idempotencyKey === key));
+}
+
+function hasNudgeTriggerToday(context: NikkiContextSnapshot, trigger: NikkiTrigger): boolean {
+  if (context.lastNudge?.trigger === trigger && isSameDay(context.lastNudge.createdAt, context.localDate)) {
+    return true;
+  }
+  return Boolean(
+    context.recentNudgesToday?.some(
+      (n) => n.trigger === trigger && isSameDay(n.createdAt, context.localDate)
+    )
+  );
 }
 
 function isSameDay(date: Date, dateStr: string): boolean {

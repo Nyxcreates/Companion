@@ -16,9 +16,9 @@
 const { BrowserWindow, screen, session } = require("electron");
 const path = require("path");
 
-const DEFAULT_WIDTH = 160;
-const DEFAULT_HEIGHT = 150;
-const MIN_CONTENT_SIZE = 112;
+const DEFAULT_WIDTH = 112;
+const DEFAULT_HEIGHT = 112;
+const MIN_CONTENT_SIZE = 108;
 const EDGE_PADDING = 24;
 const SNAP_THRESHOLD = 16;
 const Z_ORDER_WATCHDOG_MS = 1500;
@@ -191,6 +191,7 @@ class FloatingManager {
     this.minimized = Boolean(this.store.get("minimized", false));
     this.allowOverFullscreen = Boolean(this.store.get("allowOverFullscreen", false));
     this.suppressedByFullscreen = false;
+    this.suppressedByMainWindow = false;
     this.authenticated = false;
     this._mainAuthenticated = false;
     this._lastAuthReloadAt = 0;
@@ -293,9 +294,25 @@ class FloatingManager {
     this.window.on("move", () => logBounds("move"));
     this.window.on("resize", () => logBounds("resize"));
 
-    const floatingUrl = `${this.baseUrl.replace(/\/$/, "")}/desktop/floating`;
+    const floatingHtmlPath = path.join(__dirname, "floating.html");
     this._usingFallbackPage = false;
-    this.window.loadURL(floatingUrl);
+
+    // Never allow the floating avatar window to navigate to the full Companion website or open popups.
+    if (typeof this.window.webContents?.setWindowOpenHandler === "function") {
+      this.window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    }
+    this.window.webContents.on("will-navigate", (event, url) => {
+      if (typeof url === "string" && !url.startsWith("file://")) {
+        event.preventDefault();
+        console.warn(`[Floating] Blocked navigation to remote URL: ${url}`);
+      }
+    });
+
+    if (typeof this.window.loadFile === "function") {
+      this.window.loadFile(floatingHtmlPath);
+    } else if (typeof this.window.loadURL === "function") {
+      this.window.loadURL(`file://${floatingHtmlPath}`);
+    }
 
     // Never leave the window permanently hidden if ready-to-show is delayed/blocked.
     if (this._showFallbackTimer) clearTimeout(this._showFallbackTimer);
@@ -308,18 +325,18 @@ class FloatingManager {
       if (this.isQuitting || this._reloadTimer) return;
       this._reloadTimer = setTimeout(() => {
         this._reloadTimer = null;
-        if (this.window && !this.window.isDestroyed()) {
+        if (this.window && !this.window.isDestroyed() && typeof this.window.loadFile === "function") {
           this._usingFallbackPage = false;
-          this.window.loadURL(floatingUrl);
+          this.window.loadFile(floatingHtmlPath);
         }
-      }, 10_000);
+      }, 5_000);
     };
 
     const showFallbackOverlay = () => {
       if (!this.window || this.window.isDestroyed() || this._usingFallbackPage) return;
       this._usingFallbackPage = true;
       this.window.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(buildRetryFallbackHtml(floatingUrl))}`
+        `data:text/html;charset=utf-8,${encodeURIComponent(buildRetryFallbackHtml(floatingHtmlPath))}`
       );
       this._syncVisibility();
     };
@@ -363,9 +380,9 @@ class FloatingManager {
             console.log("[Floating] page-diag bodyText :", info.bodyText || "(empty)");
             console.log("[Floating] page-diag bodyBg   :", info.bodyBg);
 
-            // Detect redirect to /login or similar auth gate
-            if (typeof info.href === "string" && !info.href.includes("/desktop/floating")) {
-              console.warn("[Floating] REDIRECT DETECTED — final URL is not /desktop/floating:", info.href);
+            // Detect accidental redirect away from local floating.html
+            if (typeof info.href === "string" && !info.href.includes("floating.html")) {
+              console.warn("[Floating] REDIRECT DETECTED — final URL is not floating.html:", info.href);
             }
           })
           .catch(() => {});
@@ -716,44 +733,25 @@ class FloatingManager {
   }
 
   /**
-   * Called when the main Companion window reports an auth state change.
-   * If the main window just signed in while the floating window isn't
-   * authenticated yet, reload the floating page once so it picks up the
-   * shared IndexedDB Firebase Auth session from `persist:companion`.
+   * Main window reports auth state changes. Floating Nikki is a local widget
+   * that receives reminders via main process IPC, so we never reload it.
    */
   onMainAuthChanged(authenticated) {
-    const nextMainAuth = Boolean(authenticated);
-    const prevMainAuth = this._mainAuthenticated;
-    this._mainAuthenticated = nextMainAuth;
+    this._mainAuthenticated = Boolean(authenticated);
+    this.setAuthenticated(this._mainAuthenticated);
+  }
 
-    if (nextMainAuth && !this.authenticated) {
-      const now = Date.now();
-      if (
-        this.window &&
-        !this.window.isDestroyed() &&
-        !this._usingFallbackPage &&
-        typeof this.window.webContents?.reload === "function" &&
-        now - this._lastAuthReloadAt > 5000
-      ) {
-        this._lastAuthReloadAt = now;
-        this.window.webContents.reload();
-        return;
-      }
-    }
-
-    if (!nextMainAuth && prevMainAuth && this.authenticated) {
-      if (
-        this.window &&
-        !this.window.isDestroyed() &&
-        !this._usingFallbackPage &&
-        typeof this.window.webContents?.reload === "function"
-      ) {
-        this.window.webContents.reload();
-        return;
-      }
-    }
-
-    this.setAuthenticated(nextMainAuth);
+  /**
+   * Automatically hide Floating Nikki while the main Companion window is visible,
+   * and restore her when the main window is minimized, hidden, or closed to tray.
+   */
+  setSuppressedByMainWindow(suppressed) {
+    const next = Boolean(suppressed);
+    if (this.suppressedByMainWindow === next) return;
+    this.suppressedByMainWindow = next;
+    this._syncVisibility();
+    this._pushStateToRenderer();
+    this.onStateChange(this.getState());
   }
 
   /**
@@ -763,6 +761,7 @@ class FloatingManager {
     if (!this.visible) return false;
     if (this.paused) return false;
     if (this.dnd) return false;
+    if (this.suppressedByMainWindow) return false;
     if (this.suppressedByFullscreen && !this.allowOverFullscreen) return false;
     return true;
   }
@@ -901,6 +900,7 @@ class FloatingManager {
       minimized: this.minimized,
       allowOverFullscreen: this.allowOverFullscreen,
       suppressedByFullscreen: this.suppressedByFullscreen,
+      suppressedByMainWindow: this.suppressedByMainWindow,
       authenticated: this.authenticated,
     };
   }

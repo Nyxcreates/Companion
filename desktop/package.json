@@ -26,6 +26,7 @@
       "preload.js",
       "tray.js",
       "floating.js",
+      "floating.html",
       "fullscreen.js",
       "session.js",
       "sessionMonitor.js",

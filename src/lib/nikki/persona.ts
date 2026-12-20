@@ -934,17 +934,20 @@ Strictness: ${context.strictness}.`;
       const days = Number(ctx.daysSinceUpdated) || 3;
       const isCaringFrustration = Boolean(ctx.isCaringFrustration);
       const avoidCount = Number(ctx.avoidCount) || 1;
+      const freeMins = typeof ctx.freeSlotMinutes === "number" && ctx.freeSlotMinutes >= 25
+        ? ctx.freeSlotMinutes
+        : null;
 
       if (isCaringFrustration) {
         return `Scenario: Caring frustration on neglected goal.
-Context: Goal '${title}' has been untouched for ${days} days and avoided ${avoidCount} times.
+Context: Goal '${title}' has been untouched for ${days} days and avoided ${avoidCount} times.${freeMins ? ` They have about ${freeMins} minutes free right now.` : ""}
 Task: Express loving disappointment and caring accountability. Ask what's stopping them from taking one tiny step.
 Strictness: ${context.strictness}.`;
       }
 
-      return `Scenario: Goal untouched for days.
-Context: ${userName}'s goal '${title}' has had no progress or updates for ${days} days.
-Task: Name the goal ('${title}') explicitly, mention it's been ${days} days, and ask what is getting in the way or blocking it.
+      return `Scenario: Long-term goal opportunity / untouched goal.
+Context: ${userName}'s goal '${title}' has had no progress or updates for ${days} days.${freeMins ? ` They have about ${freeMins} minutes free before their next scheduled block.` : ""}
+Task: Name the goal ('${title}') explicitly${freeMins ? `, mention their ~${freeMins} free minutes,` : `, mention it's been ${days} days,`} and warmly ask if they want to spend a short realistic session on it.
 Strictness: ${context.strictness}.`;
     }
 
@@ -974,6 +977,13 @@ Task: Ask how they are doing tonight and gently encourage rest and sleep.
 Strictness: ${context.strictness}.`;
 
     case "long_session":
+      if (ctx.isScheduledBreak) {
+        const nextAct = ctx.nextActivity as { title?: string; start?: string } | null;
+        return `Scenario: Scheduled break active.
+Context: '${ctx.breakTitle || "Break"}' is scheduled right now (${ctx.breakStart}-${ctx.breakEnd}, ~${ctx.minutesRemaining ?? 15}m left).${nextAct ? ` Next up: '${nextAct.title}' at ${nextAct.start}.` : ""}
+Task: Remind ${userName} about their '${ctx.breakTitle || "break"}', encourage stepping away, ask if they've eaten or had water, and check if they're ready for the next block or want to adjust the schedule.
+Strictness: ${context.strictness}.`;
+      }
       return `Scenario (6): Long continuous session.
 Context: ${userName} has been working continuously in the app without a break.
 Task: Friendly check-in. Praise their focus, ask how their energy is, and suggest stretching or grabbing water.

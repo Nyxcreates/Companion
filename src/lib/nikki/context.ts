@@ -155,6 +155,8 @@ export interface NikkiContextSnapshot {
   isUserExhausted: boolean;
   upcomingActivities: Array<{ title: string; start: string; end: string; type: string; minutesUntilStart: number }>;
   activeBreak: { title: string; start: string; end: string; minutesSinceStart: number; minutesRemaining: number } | null;
+  isCurrentlyInScheduledBlock: boolean;
+  freeSlotMinutesUntilNext: number | null;
   hobbyCandidates: Array<{ title: string; source: "schedule" | "goal"; start?: string; goalId?: string }>;
 
   // Schedule & Timetable
@@ -503,6 +505,28 @@ export async function buildNikkiContext(
 
   // Sort missed activities by most recently ended first so Nikki addresses the latest block
   missedActivities.sort((a, b) => a.minutesLate - b.minutesLate);
+
+  // Determine whether the user is currently inside an unfinished non-free block
+  // and how many free minutes remain before the next scheduled activity.
+  let isCurrentlyInScheduledBlock = false;
+  let nextScheduledStartDelta: number | null = null;
+  for (const s of scheduleItems) {
+    if (!s.start || s.type === "free" || s.status === "done" || s.status === "skipped") continue;
+    const [sh, sm] = s.start.split(":").map(Number);
+    const sStart = (Number.isFinite(sh) ? sh : 0) * 60 + (Number.isFinite(sm) ? sm : 0);
+    if (s.end) {
+      const [eh, em] = s.end.split(":").map(Number);
+      const sEnd = (Number.isFinite(eh) ? eh : 0) * 60 + (Number.isFinite(em) ? em : 0);
+      if (totalMinutes >= sStart && totalMinutes < sEnd) {
+        isCurrentlyInScheduledBlock = true;
+      }
+    }
+    const delta = sStart - totalMinutes;
+    if (delta > 0 && (nextScheduledStartDelta === null || delta < nextScheduledStartDelta)) {
+      nextScheduledStartDelta = delta;
+    }
+  }
+  const freeSlotMinutesUntilNext = isCurrentlyInScheduledBlock ? 0 : nextScheduledStartDelta;
 
   // Process goals (Part 4A: all statuses, progress, deadlines)
   const allGoals: GoalContext[] = [];
@@ -907,6 +931,8 @@ export async function buildNikkiContext(
     }),
     upcomingActivities,
     activeBreak,
+    isCurrentlyInScheduledBlock,
+    freeSlotMinutesUntilNext,
     hobbyCandidates: [
       ...hobbyCandidates,
       ...allGoalDocs

@@ -117,6 +117,7 @@ const mockElectron = {
       };
     }
     loadURL() {}
+    loadFile() {}
     once() {}
     on() {}
     setAlwaysOnTop(val) { this._alwaysOnTop = val; }
@@ -564,6 +565,11 @@ test("FloatingManager hides when paused, DND, or fullscreen suppressed", () => {
   fm.create();
   assert(fm.shouldShow() === true, "Initially shouldShow is true");
 
+  fm.setSuppressedByMainWindow(true);
+  assert(fm.shouldShow() === false, "Should hide while main Companion window is open");
+  fm.setSuppressedByMainWindow(false);
+  assert(fm.shouldShow() === true, "Should reappear when main Companion window is hidden/minimized");
+
   fm.setPaused(true);
   assert(fm.shouldShow() === false, "Should hide when paused");
   fm.setPaused(false);
@@ -661,6 +667,17 @@ test("main process polls pending notifications through the shared Electron sessi
   assert(source.includes("60_000"));
   assert(source.includes('"companion:auth-token"'));
   assert(source.includes('"Done"') && source.includes('"Snooze 15 min"') && source.includes('"Open"'));
+});
+
+test("FloatingManager loads local floating.html and blocks remote navigation", () => {
+  const fs = require("fs");
+  const floating = fs.readFileSync(join(__dirname, "floating.js"), "utf8");
+  const html = fs.readFileSync(join(__dirname, "floating.html"), "utf8");
+  assert(existsSync(join(__dirname, "floating.html")), "floating.html must exist");
+  assert(floating.includes('loadFile(floatingHtmlPath)'), "FloatingManager must load local floating.html");
+  assert(!floating.includes('/desktop/floating'), "FloatingManager must never load remote /desktop/floating URL");
+  assert(floating.includes('will-navigate'), "FloatingManager must block navigation to remote pages");
+  assert(html.includes('Talk to Nikki') && html.includes('Doing Now') && html.includes('Snooze 10 min') && html.includes('Snooze 25 min') && html.includes('Dismiss'), "floating.html must render all required reminder actions");
 });
 
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {

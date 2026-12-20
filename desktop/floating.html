@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+<title>Floating Nikki</title>
+<style>
+  :root {
+    --accent-primary: #a78bfa;
+    --accent-secondary: #67e8f9;
+    --accent-gold: #fbbf24;
+    --text-primary: #0f172a;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden !important;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  #root {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 8px;
+    width: fit-content;
+    height: fit-content;
+    max-width: 356px;
+    background: transparent;
+  }
+
+  .row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  /* Compact avatar action menu */
+  #menu {
+    display: none;
+    flex-direction: column;
+    gap: 3px;
+    width: 162px;
+    padding: 6px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(12px);
+    color: #f8fafc;
+  }
+
+  #menu.open {
+    display: flex;
+  }
+
+  .menu-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: #f1f5f9;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background 120ms ease;
+  }
+
+  .menu-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .menu-btn.subtle {
+    color: rgba(226, 232, 240, 0.72);
+  }
+
+  /* Contextual reminder bubble beside Nikki */
+  #bubble {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    width: 224px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(167, 139, 250, 0.35);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(12px);
+    color: #f8fafc;
+  }
+
+  #bubble.open {
+    display: flex;
+  }
+
+  #bubble-msg {
+    font-size: 12px;
+    line-height: 1.38;
+    color: rgba(248, 250, 252, 0.96);
+    word-wrap: break-word;
+  }
+
+  #bubble-error {
+    display: none;
+    font-size: 10.5px;
+    line-height: 1.3;
+    color: #fda4af;
+  }
+
+  #bubble-error.open {
+    display: block;
+  }
+
+  .bubble-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .pill-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.08);
+    color: #f8fafc;
+    transition: background 120ms ease, opacity 120ms ease;
+  }
+
+  .pill-btn:hover {
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .pill-btn:disabled {
+    opacity: 0.5;
+    cursor: wait;
+  }
+
+  .pill-btn.primary {
+    background: rgba(139, 92, 246, 0.92);
+    border-color: rgba(167, 139, 250, 0.7);
+    color: #ffffff;
+  }
+
+  .pill-btn.primary:hover {
+    background: rgba(167, 139, 250, 0.95);
+  }
+
+  .pill-btn.focus {
+    background: rgba(16, 185, 129, 0.25);
+    border-color: rgba(52, 211, 153, 0.48);
+    color: #a7f3d0;
+  }
+
+  .pill-btn.focus:hover {
+    background: rgba(16, 185, 129, 0.38);
+  }
+
+  .pill-btn.snooze {
+    color: #bae6fd;
+  }
+
+  .pill-btn.dismiss {
+    background: transparent;
+    border-color: transparent;
+    color: rgba(226, 232, 240, 0.65);
+  }
+
+  .pill-btn.dismiss:hover {
+    color: #f8fafc;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  /* Circular animated Nikki avatar */
+  #avatar {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    flex-shrink: 0;
+    cursor: grab;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    filter: drop-shadow(0 6px 16px rgba(124, 92, 255, 0.38));
+    touch-action: none;
+  }
+
+  #avatar:active {
+    cursor: grabbing;
+  }
+
+  .aura {
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(167, 139, 250, 0.52) 0%, rgba(103, 232, 249, 0.16) 48%, transparent 72%);
+    pointer-events: none;
+  }
+
+  #nikki-body {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-origin: center center;
+    animation: nikki-float 3.2s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  #avatar[data-pose="speaking"] #nikki-body {
+    animation: nikki-speak 0.8s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="happy"] #nikki-body,
+  #avatar[data-pose="celebrate"] #nikki-body {
+    animation: nikki-bounce 0.85s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="sleepy"] #nikki-body {
+    animation: nikki-sleepy 3.5s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="wave"] #nikki-body {
+    animation: nikki-wave-body 1.2s ease-in-out infinite;
+  }
+
+  #eyes {
+    transform-origin: 50px 46px;
+    animation: nikki-blink 4.2s ease-in-out infinite;
+  }
+
+  #face-group {
+    animation: nikki-gaze 5s ease-in-out infinite;
+  }
+
+  #wave-arm {
+    transform-origin: 74px 58px;
+    animation: nikki-arm-wave 1.6s ease-in-out infinite;
+  }
+
+  @keyframes nikki-float {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-3px) scale(1.02); }
+  }
+
+  @keyframes nikki-speak {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-4px) scale(1.04); }
+  }
+
+  @keyframes nikki-bounce {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-6px) scale(1.04); }
+  }
+
+  @keyframes nikki-sleepy {
+    0%, 100% { transform: translateY(0) scaleY(1); }
+    50% { transform: translateY(2px) scaleY(0.97); }
+  }
+
+  @keyframes nikki-wave-body {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50% { transform: translateY(-3px) rotate(2deg); }
+  }
+
+  @keyframes nikki-blink {
+    0%, 88%, 100% { transform: scaleY(1); }
+    92% { transform: scaleY(0.08); }
+  }
+
+  @keyframes nikki-gaze {
+    0%, 100% { transform: translateX(0); }
+    35% { transform: translateX(1.2px); }
+    70% { transform: translateX(-1.2px); }
+  }
+
+  @keyframes nikki-arm-wave {
+    0%, 100% { transform: rotate(0deg); }
+    25% { transform: rotate(20deg); }
+    55% { transform: rotate(-8deg); }
+    80% { transform: rotate(16deg); }
+  }
+
+  .pose-part { display: none; }
+  #avatar[data-pose="idle"] .face-default,
+  #avatar[data-pose="wave"] .face-default,
+  #avatar[data-pose="think"] .face-default,
+  #avatar[data-pose="speaking"] .face-default,
+  #avatar[data-pose="curious"] .face-default { display: inline; }
+  #avatar[data-pose="wave"] #wave-arm { display: inline; }
+  #avatar[data-pose="think"] #think-hand { display: inline; }
+  #avatar[data-pose="sleepy"] .face-sleepy { display: inline; }
+  #avatar[data-pose="happy"] .face-happy,
+  #avatar[data-pose="celebrate"] .face-happy { display: inline; }
+  #avatar[data-pose="concerned"] .face-concerned { display: inline; }
+</style>
+</head>
+<body>
+  <div id="root">
+    <div id="menu" role="menu" aria-label="Nikki actions">
+      <button id="menu-talk" class="menu-btn" type="button">Talk to Nikki</button>
+      <button id="menu-open" class="menu-btn" type="button">Open Companion</button>
+      <button id="menu-hide" class="menu-btn subtle" type="button">Hide Nikki</button>
+    </div>
+
+    <div class="row">
+      <div id="bubble" role="dialog" aria-label="Nikki reminder">
+        <div id="bubble-msg"></div>
+        <div id="bubble-error" role="alert"></div>
+        <div class="bubble-actions">
+          <button id="btn-talk" class="pill-btn primary" type="button">Talk to Nikki</button>
+          <button id="btn-doing" class="pill-btn focus" type="button">Doing Now</button>
+          <button id="btn-snooze-10" class="pill-btn snooze" type="button">Snooze 10 min</button>
+          <button id="btn-snooze-25" class="pill-btn snooze" type="button">Snooze 25 min</button>
+          <button id="btn-dismiss" class="pill-btn dismiss" type="button">Dismiss</button>
+        </div>
+      </div>
+
+      <div id="avatar" data-pose="idle" title="Click Nikki for actions • Drag to move" role="button" aria-label="Floating Nikki">
+        <div class="aura"></div>
+        <div id="nikki-body">
+          <svg viewBox="0 0 100 100" width="92" height="92" aria-hidden="true">
+            <circle cx="50" cy="50" r="42" fill="#a78bfa" opacity="0.9" />
+            <circle cx="50" cy="50" r="42" fill="none" stroke="#67e8f9" stroke-width="1.8" opacity="0.55" />
+
+            <g id="face-group">
+              <!-- Default / idle / wave / speaking / curious -->
+              <g class="pose-part face-default">
+                <g id="eyes">
+                  <circle cx="38" cy="46" r="4.2" fill="#0f172a" />
+                  <circle cx="39.5" cy="44.5" r="1.2" fill="#ffffff" />
+                  <circle cx="62" cy="46" r="4.2" fill="#0f172a" />
+                  <circle cx="63.5" cy="44.5" r="1.2" fill="#ffffff" />
+                </g>
+                <path d="M40 60 Q50 68 60 60" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
+              </g>
+
+              <!-- Happy / celebrate -->
+              <g class="pose-part face-happy">
+                <path d="M34 48 Q38 43 42 48" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
+                <path d="M58 48 Q62 43 66 48" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
+                <path d="M38 58 Q50 70 62 58" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
+              </g>
+
+              <!-- Sleepy -->
+              <g class="pose-part face-sleepy">
+                <path d="M34 48 Q38 52 42 48" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" />
+                <path d="M58 48 Q62 52 66 48" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" />
+                <path d="M44 61 Q50 63 56 61" stroke="#0f172a" stroke-width="2" stroke-linecap="round" fill="none" />
+                <text x="72" y="28" fill="#67e8f9" font-size="9" font-family="monospace" font-weight="bold">zZ</text>
+              </g>
+
+              <!-- Concerned -->
+              <g class="pose-part face-concerned">
+                <circle cx="38" cy="46" r="4" fill="#0f172a" />
+                <circle cx="62" cy="46" r="4" fill="#0f172a" />
+                <path d="M34 39 Q38 42 42 40" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" fill="none" />
+                <path d="M58 40 Q62 42 66 39" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" fill="none" />
+                <path d="M42 62 Q50 57 58 62" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round" fill="none" />
+              </g>
+            </g>
+
+            <!-- Wave arm -->
+            <path id="wave-arm" class="pose-part" d="M74 58 Q86 52 88 34" stroke="#0f172a" stroke-width="3" stroke-linecap="round" fill="none" />
+            <!-- Think hand -->
+            <path id="think-hand" class="pose-part" d="M62 60 Q72 52 70 40" stroke="#0f172a" stroke-width="3" stroke-linecap="round" fill="none" />
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  const desktop = window.companionDesktop;
+  const root = document.getElementById("root");
+  const avatar = document.getElementById("avatar");
+  const menu = document.getElementById("menu");
+  const bubble = document.getElementById("bubble");
+  const bubbleMsg = document.getElementById("bubble-msg");
+  const bubbleError = document.getElementById("bubble-error");
+
+  const actionButtons = [
+    document.getElementById("btn-talk"),
+    document.getElementById("btn-doing"),
+    document.getElementById("btn-snooze-10"),
+    document.getElementById("btn-snooze-25"),
+    document.getElementById("btn-dismiss"),
+  ];
+
+  let activeNudge = null;
+  let isHovered = false;
+  let isActing = false;
+  let collapseTimer = null;
+
+  function setPose(pose) {
+    const valid = ["idle", "wave", "happy", "celebrate", "speaking", "think", "concerned", "curious", "sleepy"];
+    const next = valid.includes(pose) ? pose : "idle";
+    avatar.setAttribute("data-pose", next);
+  }
+
+  function updatePose() {
+    if (isActing) setPose("think");
+    else if (activeNudge) setPose(activeNudge.pose || "speaking");
+    else if (isHovered) setPose("wave");
+    else setPose("idle");
+  }
+
+  function showError(msg) {
+    if (!msg) {
+      bubbleError.textContent = "";
+      bubbleError.classList.remove("open");
+      return;
+    }
+    bubbleError.textContent = msg;
+    bubbleError.classList.add("open");
+    syncSize();
+  }
+
+  function setButtonsDisabled(disabled) {
+    isActing = disabled;
+    actionButtons.forEach((btn) => { if (btn) btn.disabled = disabled; });
+    updatePose();
+  }
+
+  function hideBubble() {
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+    }
+    activeNudge = null;
+    bubble.classList.remove("open");
+    showError("");
+    updatePose();
+    syncSize();
+  }
+
+  function showBubble(nudge) {
+    if (!nudge || !nudge.message) return;
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+    }
+    activeNudge = nudge;
+    menu.classList.remove("open");
+    bubbleMsg.textContent = nudge.message;
+    showError("");
+    bubble.classList.add("open");
+    updatePose();
+    syncSize();
+    collapseTimer = setTimeout(() => {
+      if (!isActing) hideBubble();
+    }, 90000);
+  }
+
+  // Tightly fit Electron BrowserWindow to actual visible avatar / bubble / menu
+  let lastW = 0;
+  let lastH = 0;
+  function syncSize() {
+    if (!desktop || typeof desktop.setFloatingContentSize !== "function") return;
+    requestAnimationFrame(() => {
+      const rect = root.getBoundingClientRect();
+      const w = Math.ceil(rect.width);
+      const h = Math.ceil(rect.height);
+      if (!w || !h || (w === lastW && h === lastH)) return;
+      lastW = w;
+      lastH = h;
+      desktop.setFloatingContentSize(w, h);
+    });
+  }
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(root);
+  }
+  window.addEventListener("load", syncSize);
+  syncSize();
+
+  // Manual dragging (no -webkit-app-region so buttons and clicks stay 100% responsive)
+  let isDragging = false;
+  let dragMoved = false;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let pendingDx = 0;
+  let pendingDy = 0;
+  let rafId = null;
+
+  avatar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    isDragging = true;
+    dragMoved = false;
+    startX = lastX = e.screenX;
+    startY = lastY = e.screenY;
+    pendingDx = pendingDy = 0;
+    desktop?.beginFloatingMove?.(e.screenX, e.screenY);
+    try { avatar.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  avatar.addEventListener("pointermove", (e) => {
+    if (!isDragging) return;
+    if (!dragMoved && Math.hypot(e.screenX - startX, e.screenY - startY) < 4) return;
+    dragMoved = true;
+    const dx = e.screenX - lastX;
+    const dy = e.screenY - lastY;
+    if (dx !== 0 || dy !== 0) {
+      lastX = e.screenX;
+      lastY = e.screenY;
+      pendingDx += dx;
+      pendingDy += dy;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          const mx = pendingDx;
+          const my = pendingDy;
+          pendingDx = pendingDy = 0;
+          desktop?.moveFloatingWindow?.(mx, my);
+        });
+      }
+    }
+  });
+
+  function endDrag(e) {
+    if (!isDragging) return;
+    isDragging = false;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+      if (pendingDx || pendingDy) {
+        desktop?.moveFloatingWindow?.(pendingDx, pendingDy);
+      }
+      pendingDx = pendingDy = 0;
+    }
+    desktop?.finishFloatingMove?.();
+    try { avatar.releasePointerCapture(e.pointerId); } catch (_) {}
+    setTimeout(() => { dragMoved = false; }, 0);
+  }
+
+  avatar.addEventListener("pointerup", endDrag);
+  avatar.addEventListener("pointercancel", endDrag);
+
+  avatar.addEventListener("mouseenter", () => {
+    isHovered = true;
+    updatePose();
+  });
+
+  avatar.addEventListener("mouseleave", () => {
+    if (!isDragging) {
+      isHovered = false;
+      updatePose();
+    }
+  });
+
+  avatar.addEventListener("click", () => {
+    if (dragMoved) {
+      dragMoved = false;
+      return;
+    }
+    if (activeNudge) {
+      bubble.classList.toggle("open");
+      menu.classList.remove("open");
+    } else {
+      menu.classList.toggle("open");
+    }
+    syncSize();
+  });
+
+  // Menu actions
+  document.getElementById("menu-talk").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    menu.classList.remove("open");
+    syncSize();
+    await desktop?.openMainConversation?.({});
+  });
+
+  document.getElementById("menu-open").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    menu.classList.remove("open");
+    syncSize();
+    await desktop?.openMainConversation?.({});
+  });
+
+  document.getElementById("menu-hide").addEventListener("click", (e) => {
+    e.stopPropagation();
+    menu.classList.remove("open");
+    hideBubble();
+    desktop?.hideFloatingNikki?.();
+  });
+
+  // Bubble reminder actions delegated to Electron main process (uses authenticated session)
+  async function runBubbleAction(action, minutes) {
+    if (isActing) return;
+    setButtonsDisabled(true);
+    showError("");
+    try {
+      const nudgeSnapshot = activeNudge;
+      if (desktop && typeof desktop.performFloatingAction === "function") {
+        const res = await desktop.performFloatingAction({
+          action,
+          minutes,
+          nudge: nudgeSnapshot,
+        });
+        if (res && res.ok === false) {
+          showError(res.error || "Could not complete action.");
+          return;
+        }
+      } else if (action === "talk") {
+        await desktop?.openMainConversation?.({});
+      } else if (action === "doing") {
+        await desktop?.openMainConversation?.({ path: "/focus?autostart=1" });
+      }
+      hideBubble();
+    } catch (err) {
+      showError(err && err.message ? err.message : "Action failed.");
+    } finally {
+      setButtonsDisabled(false);
+    }
+  }
+
+  document.getElementById("btn-talk").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("talk"); });
+  document.getElementById("btn-doing").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("doing"); });
+  document.getElementById("btn-snooze-10").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("snooze", 10); });
+  document.getElementById("btn-snooze-25").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("snooze", 25); });
+  document.getElementById("btn-dismiss").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("dismiss"); });
+
+  // Main-process IPC listeners
+  if (desktop) {
+    desktop.onFloatingNudge?.((incoming) => {
+      if (incoming && incoming.message) showBubble(incoming);
+    });
+    desktop.onFloatingState?.((state) => {
+      if (state && (state.paused || state.dnd || !state.visible)) {
+        menu.classList.remove("open");
+        hideBubble();
+      }
+    });
+    desktop.onNotificationWarning?.((message) => {
+      showBubble({ id: "notification-warning", trigger: "general_checkin", message, pose: "concerned" });
+    });
+  }
+})();
+</script>
+</body>
+</html>

@@ -150,6 +150,8 @@ let desktopPollInFlight = false;
 let desktopPollRetryAfterFlight = false;
 let desktopNotificationStore = null;
 let lastDesktopPollErrorAt = 0;
+let lastDesktopEvaluateAt = 0;
+const DESKTOP_EVALUATE_INTERVAL_MS = 3 * 60_000;
 
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
 let isQuitting = false;
@@ -347,7 +349,33 @@ async function pollDesktopNotifications() {
     }
     if (!response.ok) throw new Error(`Pending notification request returned HTTP ${response.status}`);
     const result = await response.json();
-    const item = result?.data;
+    let item = result?.data;
+
+    // If no pre-queued notification is pending, periodically evaluate live timetable/tasks/goals.
+    if (!item?.stableKey && Date.now() - lastDesktopEvaluateAt >= DESKTOP_EVALUATE_INTERVAL_MS) {
+      lastDesktopEvaluateAt = Date.now();
+      const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+      const evalRes = await desktopApiRequest(`/api/nikki/nudge?evaluate=1&timezone=${tz}`, { method: "GET" });
+      if (evalRes.ok) {
+        const evalJson = await evalRes.json().catch(() => ({}));
+        const ev = evalJson?.data;
+        if (ev?.id && ev?.message) {
+          item = {
+            kind: "nudge",
+            id: ev.id,
+            stableKey: ev.idempotencyKey || `nudge:${ev.id}`,
+            trigger: ev.trigger || "general_checkin",
+            title: "Nikki",
+            body: ev.message,
+            url: `/?openNikki=${ev.id}`,
+            doneToken: ev.metadata?.doneToken,
+            snoozeToken: ev.metadata?.snoozeToken,
+            metadata: ev.metadata || {},
+          };
+        }
+      }
+    }
+
     if (!item?.stableKey || !claimDesktopNotificationKey(String(item.stableKey))) return;
 
     const nudge = {
@@ -356,6 +384,7 @@ async function pollDesktopNotifications() {
       message: item.body,
       pose: "speaking",
       metadata: {
+        ...(item.metadata || {}),
         idempotencyKey: item.stableKey,
         doneToken: item.doneToken,
         snoozeToken: item.snoozeToken,
@@ -451,20 +480,28 @@ function createMainWindow() {
     }, 10_000);
   });
 
-  // Show a main window only after an explicit request from the tray or Nikki.
+  // Show main window on ready-to-show only on normal launch (never on --startup login launch).
   mainWindow.once("ready-to-show", () => {
     log("WINDOW", "main ready-to-show", mainWindow?.getBounds());
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!isStartupLaunch && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
     }
+    syncFloatingWithMainWindow();
   });
+
+  // Coordinate Floating Nikki visibility with the main Companion window lifecycle.
+  mainWindow.on("show", () => syncFloatingWithMainWindow());
+  mainWindow.on("restore", () => syncFloatingWithMainWindow());
+  mainWindow.on("minimize", () => syncFloatingWithMainWindow());
+  mainWindow.on("hide", () => syncFloatingWithMainWindow());
 
   // ── Hide on close (instead of quit) ──────────────────────────────────────
   mainWindow.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
       mainWindow.hide();
+      syncFloatingWithMainWindow();
 
       // On first hide, show a balloon so the user knows where the app went.
       if (trayManager && !trayManager.hasShownBalloon) {
@@ -479,6 +516,7 @@ function createMainWindow() {
 
   mainWindow.on("closed", () => {
     mainWindow = null;
+    syncFloatingWithMainWindow();
   });
 
   return mainWindow;
@@ -547,10 +585,12 @@ app.whenReady().then(async () => {
   // Set up session watcher for auth/online status
   sessionWatcher = new SessionWatcher(null);
 
-  if (!isStartupLaunch) {
-    createMainWindow();
-    sessionWatcher.setWindow(mainWindow);
-  }
+  // Always create the main window in the background so persist:companion keeps
+  // Firebase Auth tokens fresh; on --startup launch it stays hidden in the tray
+  // while only Floating Nikki appears on the desktop.
+  createMainWindow();
+  sessionWatcher.setWindow(mainWindow);
+  syncFloatingWithMainWindow();
 
   // Set up opt-in local powerMonitor long-session tracker (OFF by default)
   localSessionMonitor = new LocalSessionMonitor({
@@ -630,6 +670,18 @@ process.on("SIGINT", () => exitApp());
 
 // ── Window helpers ───────────────────────────────────────────────────────────
 
+function syncFloatingWithMainWindow() {
+  if (!floatingManager) return;
+  const mainVisible = Boolean(
+    mainWindow &&
+      !mainWindow.isDestroyed() &&
+      typeof mainWindow.isVisible === "function" &&
+      mainWindow.isVisible() &&
+      !(typeof mainWindow.isMinimized === "function" && mainWindow.isMinimized())
+  );
+  floatingManager.setSuppressedByMainWindow(mainVisible);
+}
+
 function showWindow() {
   console.log("[Main] showWindow()");
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -641,11 +693,13 @@ function showWindow() {
       mainWindow.show();
       mainWindow.focus();
     }
+    syncFloatingWithMainWindow();
     return;
   }
   mainWindow.show();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
+  syncFloatingWithMainWindow();
 }
 
 function exitApp() {
@@ -971,6 +1025,126 @@ function registerIPC() {
         // Notifications not available in this environment — silent fail
       }
     }
+  });
+
+  ipcMain.handle("companion:floating-action", async (_event, payload) => {
+    const action = payload?.action;
+    const nudge = payload?.nudge || null;
+    const meta = (nudge?.metadata || {}) && typeof nudge?.metadata === "object" ? nudge.metadata : {};
+    const minutes = typeof payload?.minutes === "number" ? payload.minutes : 15;
+    log("FLOATING_ACTION", action, { id: nudge?.id || null, minutes });
+
+    const openMainRoute = async (targetPath) => {
+      showWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: "Companion window could not be opened." };
+      }
+      const base = COMPANION_URL.replace(/\/$/, "");
+      const targetUrl = new URL(targetPath, base).href;
+      const currentUrl = mainWindow.webContents.getURL() || "";
+      if (currentUrl !== targetUrl) {
+        await mainWindow.loadURL(targetUrl).catch(() => {});
+      }
+      mainWindow.webContents.focus();
+      return { ok: true };
+    };
+
+    if (action === "talk") {
+      let conversationId = typeof meta.conversationId === "string" ? meta.conversationId : undefined;
+      if (!conversationId && nudge) {
+        try {
+          const res = await desktopApiRequest("/api/nikki/nudge/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "talk",
+              nudgeId: nudge.id || undefined,
+              trigger: nudge.trigger || "general_checkin",
+              message: nudge.message || undefined,
+              metadata: meta,
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+            }),
+          });
+          if (res.ok) {
+            const json = await res.json().catch(() => ({}));
+            if (json?.data?.conversationId) conversationId = json.data.conversationId;
+          }
+        } catch (error) {
+          log("WARN", "Floating talk action failed", error);
+        }
+      }
+      const pathTarget = conversationId
+        ? `/dashboard?conversationId=${encodeURIComponent(conversationId)}`
+        : "/dashboard";
+      return openMainRoute(pathTarget);
+    }
+
+    if (action === "doing") {
+      if (nudge) {
+        await desktopApiRequest("/api/nikki/nudge/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "start",
+            nudgeId: nudge.id || undefined,
+            trigger: nudge.trigger || "timetable_unstarted",
+            metadata: meta,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          }),
+        }).catch(() => {});
+      }
+      const taskId = typeof meta.taskId === "string" ? meta.taskId : typeof meta.targetId === "string" ? meta.targetId : undefined;
+      const itemTitle =
+        (typeof meta.itemTitle === "string" && meta.itemTitle) ||
+        (typeof meta.taskTitle === "string" && meta.taskTitle) ||
+        (typeof meta.targetTitle === "string" && meta.targetTitle) ||
+        (typeof meta.activityTitle === "string" && meta.activityTitle) ||
+        undefined;
+      const params = new URLSearchParams({ autostart: "1" });
+      if (taskId) params.set("taskId", taskId);
+      if (itemTitle) params.set("title", itemTitle);
+      return openMainRoute(`/focus?${params.toString()}`);
+    }
+
+    if (action === "snooze") {
+      if (nudge) {
+        const res = await desktopApiRequest("/api/nikki/nudge/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "snooze",
+            nudgeId: nudge.id || undefined,
+            trigger: nudge.trigger || "general_checkin",
+            metadata: meta,
+            minutes,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          }),
+        });
+        if (!res.ok) return { ok: false, error: `Snooze failed (HTTP ${res.status})` };
+        const key = (typeof meta.idempotencyKey === "string" && meta.idempotencyKey) || nudge.id;
+        if (key) releaseDesktopNotificationKey(String(key));
+      }
+      return { ok: true };
+    }
+
+    if (action === "dismiss") {
+      if (nudge) {
+        await desktopApiRequest("/api/nikki/nudge/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "dismiss",
+            nudgeId: nudge.id || undefined,
+            trigger: nudge.trigger || "general_checkin",
+            metadata: meta,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          }),
+        }).catch(() => {});
+      }
+      return { ok: true };
+    }
+
+    return { ok: false, error: "Unsupported floating action" };
   });
 
   ipcMain.handle("companion:open-conversation", async (_event, payload) => {

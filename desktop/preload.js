@@ -135,6 +135,9 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     }
   },
 
+  /** Perform a reminder bubble action (talk, doing, snooze, dismiss) via the main process. */
+  performFloatingAction: (payload) => ipcRenderer.invoke("companion:floating-action", payload),
+
   /**
    * Open the main Companion conversation window (optionally focused on a conversation or nudge).
    * @param {string | { conversationId?: string, nudgeId?: string }} [payload]
