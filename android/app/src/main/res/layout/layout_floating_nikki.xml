@@ -7,7 +7,7 @@
     <!-- Speech bubble expanded card -->
     <LinearLayout
         android:id="@+id/bubbleCard"
-        android:layout_width="220dp"
+        android:layout_width="248dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="64dp"
         android:background="@drawable/bg_floating_bubble"
@@ -21,40 +21,102 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
-            android:text="Heyyy! Time for a short water break? 🌙"
+            android:text="Heyyy! Checking in on you ✨"
             android:textColor="@color/ink_primary"
             android:textSize="13sp" />
 
+        <!-- Primary Actions: Talk to Nikki & Doing Now -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="end"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnFloatingTalk"
+                style="@style/Widget.MaterialComponents.Button"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/brand_violet"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="6dp"
+                android:text="Talk to Nikki"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_primary"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnFloatingDoingNow"
+                style="@style/Widget.MaterialComponents.Button"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/brand_cyan"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="6dp"
+                android:text="Doing Now"
+                android:textAllCaps="false"
+                android:textColor="@color/brand_surface"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Snooze & Dismiss Actions -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnFloatingSnooze10"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="Snooze 10m"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_primary"
+                android:textSize="10sp" />
+
+            <Button
+                android:id="@+id/btnFloatingSnooze25"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginStart="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="Snooze 25m"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_primary"
+                android:textSize="10sp" />
 
             <Button
                 android:id="@+id/btnFloatingDismiss"
                 style="@style/Widget.MaterialComponents.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="I'm ok"
-                android:textColor="@color/ink_muted"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnFloatingOpenApp"
-                style="@style/Widget.MaterialComponents.Button"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
+                android:layout_height="30dp"
                 android:layout_marginStart="4dp"
-                android:backgroundTint="@color/brand_cyan"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="Open"
-                android:textColor="@color/brand_surface"
-                android:textSize="11sp" />
+                android:paddingHorizontal="6dp"
+                android:text="Dismiss"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_muted"
+                android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -76,4 +138,3 @@
     </FrameLayout>
 
 </FrameLayout>
-

@@ -27,6 +27,7 @@ import { NOTIFICATION_CATEGORIES, type NotificationCategory } from "@/lib/notifi
 
 interface CompanionNativeInterface {
   isNativeApp?: () => boolean;
+  isFloatingNikkiRunning?: () => boolean;
   checkFloatingPermission?: () => boolean;
   requestFloatingPermission?: () => void;
   toggleFloatingNikki?: (enable: boolean) => void;
@@ -128,6 +129,9 @@ export function NotificationSettingsSection() {
       const bridge = (window as unknown as { CompanionNative?: CompanionNativeInterface }).CompanionNative;
       if (bridge && typeof bridge.isNativeApp === "function") {
         setIsNativeApp(true);
+        if (typeof bridge.isFloatingNikkiRunning === "function") {
+          setFloatingEnabled(Boolean(bridge.isFloatingNikkiRunning()));
+        }
       }
       if (window.companionDesktop?.isDesktop) {
         setIsDesktop(true);

@@ -107,10 +107,30 @@ export function CompanionWorkspace() {
     setIsMobileHistoryOpen(false);
   }
 
-  function handleNewConversation() {
+  const [isCreatingConversation, setIsCreatingConversation] = useState(false);
+
+  async function handleNewConversation() {
+    if (isCreatingConversation) return;
+    setIsCreatingConversation(true);
+    setIsMobileHistoryOpen(false);
+    try {
+      const res = await authFetch("/api/conversations", { method: "POST" });
+      const envelope = await parseApiResponse<ConversationSummary>(res);
+      if (res.ok && envelope.data?.id) {
+        const created = envelope.data;
+        setConversations((prev) => (prev ? [created, ...prev] : [created]));
+        setActiveConversationId(created.id);
+        setIsNewConversationPending(true);
+        setHasAutoSelected(true);
+        return;
+      }
+    } catch {
+      // Fallback to client-side pending new conversation state
+    } finally {
+      setIsCreatingConversation(false);
+    }
     setActiveConversationId(null);
     setIsNewConversationPending(true);
-    setIsMobileHistoryOpen(false);
   }
 
   function handleConversationResolved(id: string) {
@@ -134,7 +154,15 @@ export function CompanionWorkspace() {
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="mb-3 flex justify-end md:hidden">
+        <div className="mb-3 flex flex-wrap items-center justify-end gap-2 md:hidden">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleNewConversation}
+            isLoading={isCreatingConversation}
+          >
+            + New Conversation
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => setIsMobileHistoryOpen(true)}>
             History
           </Button>
@@ -144,6 +172,7 @@ export function CompanionWorkspace() {
           isNewConversationPending={isNewConversationPending}
           onConversationResolved={handleConversationResolved}
           onOpenHistory={() => setIsMobileHistoryOpen(true)}
+          onNewConversation={handleNewConversation}
         />
       </div>
 

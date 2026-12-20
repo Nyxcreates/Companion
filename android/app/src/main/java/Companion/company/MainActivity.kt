@@ -1,6 +1,7 @@
 package Companion.company
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -27,7 +28,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swipeRefreshLayout: SwipeRefreshLayout
 
     // Default connection endpoint: configured in strings.xml or points to production
-    private var targetUrl = "https://companion.vercel.app"
+    private var targetUrl = "https://companion-app-pied-chi.vercel.app"
+
+    companion object {
+        const val EXTRA_TARGET_PATH = "extra_target_path"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,7 +53,21 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         setupOfflineHandling()
 
-        loadCompanion()
+        loadCompanion(resolveTargetPath(intent))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val path = resolveTargetPath(intent)
+        if (!path.isNullOrBlank()) {
+            loadCompanion(path)
+        }
+    }
+
+    private fun resolveTargetPath(intent: Intent?): String? {
+        val raw = intent?.getStringExtra(EXTRA_TARGET_PATH)?.trim() ?: return null
+        return if (raw.startsWith("/")) raw else null
     }
 
     private fun setupStatusBar() {
@@ -150,10 +169,12 @@ class MainActivity : AppCompatActivity() {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private fun loadCompanion() {
+    private fun loadCompanion(path: String? = null) {
         if (isNetworkAvailable()) {
             binding.offlineFallbackView.root.visibility = View.GONE
-            webView.loadUrl(targetUrl)
+            val base = targetUrl.trimEnd('/')
+            val urlToLoad = if (!path.isNullOrBlank() && path.startsWith("/")) "$base$path" else base
+            webView.loadUrl(urlToLoad)
         } else {
             showOfflineView()
         }

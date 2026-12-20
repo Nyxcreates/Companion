@@ -43,6 +43,9 @@ class CompanionNativeBridge(private val context: Context) {
     // ── Floating Nikki Overlay ───────────────────────────────────────────────
 
     @JavascriptInterface
+    fun isFloatingNikkiRunning(): Boolean = NikkiFloatingService.isRunning
+
+    @JavascriptInterface
     fun checkFloatingPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Settings.canDrawOverlays(context)

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthenticatedUser, ApiAuthError } from "@/lib/api/requireUser";
-import { listConversations } from "@/services/conversationService";
+import { listConversations, getOrCreateActiveConversation } from "@/services/conversationService";
 import { ConversationPersistenceError } from "@/lib/ai/errors";
 import { withDevDetail } from "@/lib/api/errorResponse";
 
@@ -29,6 +29,28 @@ export async function GET(request: NextRequest) {
 
     const conversations = await listConversations(user.uid, { limit, before });
     return NextResponse.json({ data: conversations });
+  } catch (error) {
+    return handleConversationsError(error);
+  }
+}
+
+/** Creates a genuinely new empty conversation for the authenticated user without modifying existing ones. */
+export async function POST(request: NextRequest) {
+  try {
+    const user = await requireAuthenticatedUser(request);
+    const { conversation } = await getOrCreateActiveConversation(user.uid, null, true);
+    return NextResponse.json(
+      {
+        data: {
+          id: String(conversation._id),
+          title: conversation.title ?? "New conversation",
+          createdAt: conversation.createdAt,
+          updatedAt: conversation.updatedAt,
+          lastMessageAt: conversation.updatedAt,
+        },
+      },
+      { status: 201 }
+    );
   } catch (error) {
     return handleConversationsError(error);
   }

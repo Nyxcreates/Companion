@@ -10,6 +10,7 @@ import {
   Maximize2,
   Minimize2,
   History,
+  Plus,
   Target,
   ListTodo,
   CalendarClock,
@@ -72,6 +73,7 @@ interface CompanionChatPanelProps {
   isNewConversationPending: boolean;
   onConversationResolved: (conversationId: string) => void;
   onOpenHistory?: () => void;
+  onNewConversation?: () => void;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
 }
@@ -101,6 +103,7 @@ export function CompanionChatPanel({
   isNewConversationPending,
   onConversationResolved,
   onOpenHistory,
+  onNewConversation,
   isExpanded,
   onToggleExpand,
 }: CompanionChatPanelProps) {
@@ -501,6 +504,19 @@ export function CompanionChatPanel({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onNewConversation && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onNewConversation}
+              className="inline-flex items-center gap-1 text-xs py-1 px-2.5"
+              title="Start a new conversation"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">New Conversation</span>
+              <span className="sm:hidden">New</span>
+            </Button>
+          )}
           {expanded && onOpenHistory && (
             <Button
               variant="secondary"

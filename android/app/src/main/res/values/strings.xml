@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Companion</string>
-    <string name="companion_web_url">https://companion.vercel.app</string>
+    <string name="companion_web_url">https://companion-app-pied-chi.vercel.app</string>
     <string name="companion_local_debug_url">http://10.0.2.2:3000</string>
     <string name="notification_channel_name">Companion &amp; Nikki Reminders</string>
     <string name="notification_channel_description">Contextual reminders, check-ins, focus prompts, and supportive messages from Nikki.</string>
