@@ -175,6 +175,7 @@ export async function GET(request: NextRequest) {
         };
       }
       const decision = decideNikkiNudge(context);
+      const wantDebug = request.nextUrl.searchParams.get("debug") === "1";
       if (decision.shouldSpeak) {
         const evaluated = await speakNikkiNudge(context, decision);
         if (evaluated) {
@@ -189,8 +190,28 @@ export async function GET(request: NextRequest) {
               { $set: { sleepSnoozeUntil: null } }
             ).catch(() => {});
           }
-          return NextResponse.json({ data: serializeNudge(evaluated, snoozeMinutes) });
+          return NextResponse.json({
+            data: serializeNudge(evaluated, snoozeMinutes),
+            ...(wantDebug ? { diag: { decision: "speak", trigger: decision.trigger, reason: decision.reason } } : {}),
+          });
         }
+      }
+      if (wantDebug) {
+        return NextResponse.json({
+          data: null,
+          diag: {
+            decision: "suppressed",
+            reason: decision.reason,
+            localHour: context.currentHour,
+            hasScheduleToday: context.hasScheduleToday,
+            nudgesSentToday: context.nudgesSentTodayCount,
+            isQuietHours: context.isQuietHours,
+            isPaused: context.isPaused,
+            proactiveEnabled: context.proactiveEnabled,
+            pendingTasksCount: context.pendingTasks.length,
+            activeFocus: Boolean(context.activeFocusSession),
+          },
+        });
       }
     }
 

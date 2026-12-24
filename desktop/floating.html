@@ -563,6 +563,12 @@
     bubble.classList.add("open");
     updatePose();
     syncSize();
+    desktop?.reportFloatingDisplayed?.({
+      id: nudge.id || null,
+      trigger: nudge.trigger || null,
+      pose: derivePoseForNudge(nudge),
+      displayedAt: new Date().toISOString(),
+    });
     collapseTimer = setTimeout(() => {
       if (!isActing) hideBubble();
     }, 90000);

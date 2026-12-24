@@ -70,6 +70,16 @@ const QUIET_IPC_CHANNELS = new Set([
   "companion:floating-content-size",
   "companion:floating-interacting",
 ]);
+const autonomousDiag = {
+  engineRunning: false,
+  authReady: false,
+  lastContextRetrievalAt: null,
+  lastDecisionAt: null,
+  lastDecisionReason: null,
+  lastPresenceReceivedAt: null,
+  lastRendererDisplayedAt: null,
+  lastDisplayedId: null,
+};
 const rawIpcOn = ipcMain.on.bind(ipcMain);
 ipcMain.on = (channel, listener) => rawIpcOn(channel, (event, ...args) => {
   if (!QUIET_IPC_CHANNELS.has(channel)) {
@@ -393,7 +403,11 @@ async function pollDesktopNotifications() {
     // If no pre-queued notification is pending, periodically evaluate live timetable/tasks/goals.
     if (!item?.stableKey && Date.now() - lastDesktopEvaluateAt >= DESKTOP_EVALUATE_INTERVAL_MS) {
       lastDesktopEvaluateAt = Date.now();
-      const params = new URLSearchParams({ evaluate: "1", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+      const params = new URLSearchParams({
+        evaluate: "1",
+        debug: "1",
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      });
       const actCtx = activityMonitor && activityMonitor.enabled ? activityMonitor.getContext() : null;
       if (actCtx) {
         params.set("activityCategory", actCtx.category);
@@ -401,9 +415,21 @@ async function pollDesktopNotifications() {
         params.set("idleSeconds", String(actCtx.idleSeconds));
       }
       const evalRes = await desktopApiRequest(`/api/nikki/nudge?${params.toString()}`, { method: "GET" });
+      autonomousDiag.lastContextRetrievalAt = new Date().toISOString();
       if (evalRes.ok) {
         const evalJson = await evalRes.json().catch(() => ({}));
         const ev = evalJson?.data;
+        autonomousDiag.lastDecisionAt = new Date().toISOString();
+        autonomousDiag.lastDecisionReason = evalJson?.diag?.reason || (ev ? `speak:${ev.trigger}` : "no_eligible_nudge");
+        log("AUTONOMOUS_DIAG", {
+          engineRunning: autonomousDiag.engineRunning,
+          authReady: Boolean(desktopIdToken),
+          lastContextRetrievalAt: autonomousDiag.lastContextRetrievalAt,
+          decision: evalJson?.diag?.decision || (ev ? "speak" : "suppressed"),
+          reason: autonomousDiag.lastDecisionReason,
+          presenceState: floatingManager?.presenceState || null,
+          diag: evalJson?.diag || null,
+        });
         if (ev?.id && ev?.message) {
           item = {
             kind: "nudge",
@@ -480,6 +506,8 @@ async function pollDesktopNotifications() {
 
 function startDesktopNotificationPolling() {
   if (desktopPollTimer) clearInterval(desktopPollTimer);
+  autonomousDiag.engineRunning = true;
+  autonomousDiag.authReady = Boolean(desktopIdToken);
   desktopPollTimer = setInterval(() => void pollDesktopNotifications(), DESKTOP_POLL_INTERVAL_MS);
   desktopPollTimer.unref?.();
 
@@ -491,20 +519,23 @@ function startDesktopNotificationPolling() {
     const devTimer = setTimeout(async () => {
       try {
         lastDesktopEvaluateAt = 0; // force evaluation through the real decision engine
-        log("DEV_TEST", "Running scheduled contextual check-in test");
+        log("DEV_TEST", "Running scheduled contextual check-in test", {
+          engineRunning: autonomousDiag.engineRunning,
+          authReady: Boolean(desktopIdToken),
+        });
         await pollDesktopNotifications();
         if (floatingManager && floatingManager.presenceState === "IDLE_HIDDEN") {
-          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-          const hour = new Date().getHours();
-          const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
           const testNudge = {
             id: `dev-checkin-${Date.now()}`,
             trigger: "general_checkin",
-            message: `${greeting}! Just checking in — how is your day going, and would you like to plan or pick one small focus task?`,
-            pose: "speaking",
-            metadata: { devTest: true, timezone: tz },
+            message: "Hey! How are you feeling today? Shall we plan the rest of your day together?",
+            pose: "curious",
+            metadata: { devTest: true },
           };
-          log("DEV_TEST", "Server returned no eligible nudge (cooldown/quiet hours); showing real presence controller check-in");
+          log("DEV_TEST", "Decision engine suppressed live nudge; triggering controlled presence controller check-in", {
+            suppressionReason: autonomousDiag.lastDecisionReason,
+          });
+          autonomousDiag.lastPresenceReceivedAt = new Date().toISOString();
           floatingManager.showNudge(testNudge);
         }
       } catch (err) {
@@ -1115,6 +1146,11 @@ function registerIPC() {
   });
   ipcMain.on("companion:floating-interacting", (_event, active) => {
     floatingManager?.setInteracting?.(Boolean(active));
+  });
+  ipcMain.on("companion:floating-displayed", (_event, payload) => {
+    autonomousDiag.lastRendererDisplayedAt = new Date().toISOString();
+    autonomousDiag.lastDisplayedId = payload?.id || null;
+    log("FLOATING_RENDERER_ACK", payload);
   });
   ipcMain.on("companion:floating-content-size", (_event, size) => {
     if (typeof size?.width === "number" && typeof size?.height === "number") {

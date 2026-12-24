@@ -220,6 +220,11 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     ipcRenderer.send("companion:floating-interacting", Boolean(active));
   },
 
+  /** Acknowledge to main process that the floating renderer actually displayed a bubble. */
+  reportFloatingDisplayed: (payload) => {
+    ipcRenderer.send("companion:floating-displayed", payload || {});
+  },
+
   /**
    * Listen for local powerMonitor long-session triggers (opt-in, off by default).
    * @param {(payload: { activeMinutes: number }) => void} callback
