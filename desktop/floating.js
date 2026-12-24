@@ -194,6 +194,7 @@ class FloatingManager {
     this.fullscreenDetector = options.fullscreenDetector || null;
     this.onStateChange = options.onStateChange || (() => {});
     this.onDndExpired = options.onDndExpired || (() => {});
+    this.onBecameAvailable = options.onBecameAvailable || (() => {});
     this.store = createSettingsStore();
 
     /** @type {BrowserWindow | null} */
@@ -255,6 +256,8 @@ class FloatingManager {
             : PRESENCE_STATES.IDLE_HIDDEN;
     this.snoozedUntil = null;
     this._hasActiveNudge = false;
+    this._pendingNudge = null;
+    this._pendingNudgeAt = 0;
     this._manualOverride = false;
     this._interacting = false;
     this._enterTimer = null;
@@ -955,6 +958,19 @@ class FloatingManager {
     this._syncVisibility();
     this._pushStateToRenderer();
     this.onStateChange(this.getState());
+
+    if (!next && !this.isQuitting) {
+      const pending = this._pendingNudge;
+      const ageMs = pending ? Date.now() - this._pendingNudgeAt : Infinity;
+      this._pendingNudge = null;
+      this._pendingNudgeAt = 0;
+      if (pending && ageMs <= 2 * 60 * 60_000) {
+        console.log(`[Floating] replaying pending nudge id=${pending.id || "unknown"} ageMs=${ageMs}`);
+        this.showNudge(pending);
+      } else {
+        this.onBecameAvailable();
+      }
+    }
   }
 
   /**
@@ -1162,6 +1178,8 @@ class FloatingManager {
 
   dismissAutonomous() {
     this._hasActiveNudge = false;
+    this._pendingNudge = null;
+    this._pendingNudgeAt = 0;
     this._manualOverride = false;
     const target =
       this.paused || this.dnd
@@ -1214,6 +1232,13 @@ class FloatingManager {
     this._syncVisibility({ forceShow: true, focus: true });
     this._assertTopmost();
     this._pushStateToRenderer();
+    if (this._pendingNudge && Date.now() - this._pendingNudgeAt <= 2 * 60 * 60_000 && this.window && !this.window.isDestroyed()) {
+      const pending = this._pendingNudge;
+      this._pendingNudge = null;
+      this._pendingNudgeAt = 0;
+      this._hasActiveNudge = true;
+      this.window.webContents.send("companion:floating-nudge", pending);
+    }
     this.onStateChange(this.getState());
   }
 
@@ -1253,10 +1278,30 @@ class FloatingManager {
    * In autonomous mode, transitions IDLE_HIDDEN -> ENTERING -> VISIBLE without stealing focus.
    */
   showNudge(nudge) {
-    if (!nudge || this.paused || this.dnd) return false;
-    if (this.snoozedUntil && Date.now() < this.snoozedUntil) return false;
-    if (this.suppressedByFullscreen && !this.allowOverFullscreen) return false;
-    if (!this.visible && !this.autonomousPresence) return false;
+    if (!nudge) {
+      console.log("[Floating] nudge suppressed reason=empty_nudge");
+      return false;
+    }
+    if (this.paused) {
+      console.log(`[Floating] nudge suppressed reason=paused id=${nudge.id || "unknown"}`);
+      return false;
+    }
+    if (this.dnd) {
+      console.log(`[Floating] nudge suppressed reason=dnd mode=${this.dndMode || "manual"} id=${nudge.id || "unknown"}`);
+      return false;
+    }
+    if (this.snoozedUntil && Date.now() < this.snoozedUntil) {
+      console.log(`[Floating] nudge suppressed reason=snoozed until=${new Date(this.snoozedUntil).toISOString()} id=${nudge.id || "unknown"}`);
+      return false;
+    }
+    if (this.suppressedByFullscreen && !this.allowOverFullscreen) {
+      console.log(`[Floating] nudge suppressed reason=fullscreen id=${nudge.id || "unknown"}`);
+      return false;
+    }
+    if (!this.visible && !this.autonomousPresence) {
+      console.log(`[Floating] nudge suppressed reason=hidden id=${nudge.id || "unknown"}`);
+      return false;
+    }
 
     this.visible = true;
     this.minimized = false;
@@ -1270,10 +1315,18 @@ class FloatingManager {
     this._presenceEdge = this._computeNearestEdge();
 
     if (this.suppressedByMainWindow) {
+      // Queue the nudge instead of dropping it so Nikki appears with the bubble
+      // as soon as the main Companion window is minimized, hidden, or closed.
+      this._pendingNudge = nudge;
+      this._pendingNudgeAt = Date.now();
       this._setPresenceState(PRESENCE_STATES.IDLE_HIDDEN);
       this._pushStateToRenderer();
+      console.log(`[Floating] nudge queued reason=main_window_visible id=${nudge.id || "unknown"}`);
       return false;
     }
+
+    this._pendingNudge = null;
+    this._pendingNudgeAt = 0;
 
     const wasVisible = Boolean(this.window && !this.window.isDestroyed() && this.window.isVisible());
     if (!wasVisible && this.autonomousPresence) {
@@ -1295,6 +1348,7 @@ class FloatingManager {
     this._pushStateToRenderer();
     if (this.window && !this.window.isDestroyed()) {
       this.window.webContents.send("companion:floating-nudge", nudge);
+      console.log(`[Floating] nudge shown id=${nudge.id || "unknown"} trigger=${nudge.trigger || "unknown"} state=${this.presenceState}`);
     }
     this.onStateChange(this.getState());
     return true;

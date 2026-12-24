@@ -265,6 +265,27 @@
     animation: nikki-wave-body 1.2s ease-in-out infinite;
   }
 
+  #avatar[data-pose="curious"] #nikki-body {
+    animation: nikki-curious 2.2s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="concerned"] #nikki-body {
+    animation: nikki-concerned 2.4s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="think"] #nikki-body {
+    animation: nikki-think 2.6s ease-in-out infinite;
+  }
+
+  #root.presence-hidden #nikki-body,
+  #root.presence-hidden #eyes,
+  #root.presence-hidden #face-group,
+  #root.presence-hidden #wave-arm,
+  #root.is-dragging #nikki-body,
+  #root.is-dragging #face-group {
+    animation-play-state: paused !important;
+  }
+
   #eyes {
     transform-origin: 50px 46px;
     animation: nikki-blink 4.2s ease-in-out infinite;
@@ -302,6 +323,22 @@
   @keyframes nikki-wave-body {
     0%, 100% { transform: translateY(0) rotate(0deg); }
     50% { transform: translateY(-3px) rotate(2deg); }
+  }
+
+  @keyframes nikki-curious {
+    0%, 100% { transform: translateY(0) rotate(-3deg); }
+    50% { transform: translateY(-3px) rotate(-6deg); }
+  }
+
+  @keyframes nikki-concerned {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    35% { transform: translateY(1px) rotate(-1.5deg); }
+    70% { transform: translateY(1px) rotate(1.5deg); }
+  }
+
+  @keyframes nikki-think {
+    0%, 100% { transform: translateY(0) rotate(3deg); }
+    50% { transform: translateY(-2px) rotate(6deg); }
   }
 
   @keyframes nikki-blink {
@@ -351,8 +388,12 @@
         <div class="bubble-actions">
           <button id="btn-talk" class="pill-btn primary" type="button">Talk to Nikki</button>
           <button id="btn-doing" class="pill-btn focus" type="button">Doing Now</button>
+          <button id="btn-done" class="pill-btn focus" type="button" style="display:none;">Already Done</button>
+          <button id="btn-replan" class="pill-btn snooze" type="button" style="display:none;">Help Me Replan</button>
+          <button id="btn-tomorrow" class="pill-btn snooze" type="button" style="display:none;">Continue Tomorrow</button>
           <button id="btn-snooze-10" class="pill-btn snooze" type="button">Snooze 10 min</button>
           <button id="btn-snooze-25" class="pill-btn snooze" type="button">Snooze 25 min</button>
+          <button id="btn-dnd" class="pill-btn dismiss" type="button">DND 30m</button>
           <button id="btn-dismiss" class="pill-btn dismiss" type="button">Dismiss</button>
         </div>
       </div>
@@ -424,15 +465,47 @@
   const actionButtons = [
     document.getElementById("btn-talk"),
     document.getElementById("btn-doing"),
+    document.getElementById("btn-done"),
+    document.getElementById("btn-replan"),
+    document.getElementById("btn-tomorrow"),
     document.getElementById("btn-snooze-10"),
     document.getElementById("btn-snooze-25"),
+    document.getElementById("btn-dnd"),
     document.getElementById("btn-dismiss"),
   ];
+
+  const btnDone = document.getElementById("btn-done");
+  const btnReplan = document.getElementById("btn-replan");
+  const btnTomorrow = document.getElementById("btn-tomorrow");
 
   let activeNudge = null;
   let isHovered = false;
   let isActing = false;
   let collapseTimer = null;
+
+  function derivePoseForNudge(nudge) {
+    if (!nudge) return "idle";
+    if (nudge.pose && ["idle", "wave", "happy", "celebrate", "speaking", "think", "concerned", "curious", "sleepy"].includes(nudge.pose)) {
+      if (nudge.pose !== "speaking") return nudge.pose;
+    }
+    const trigger = String(nudge.trigger || "").toLowerCase();
+    if (["focus_finished", "task_celebration", "goal_completed", "hobby_reminder"].includes(trigger)) return "happy";
+    if (["late_night", "unusually_late", "sleep_reminder"].includes(trigger)) return "sleepy";
+    if (["task_overdue", "activity_missed", "overload_warning"].includes(trigger)) return "concerned";
+    if (["replan", "task_unfinished", "long_session"].includes(trigger)) return "think";
+    if (["no_timetable", "morning_plan", "general_checkin", "upcoming_activity", "study_reminder", "deadline_approaching"].includes(trigger)) return "curious";
+    return "speaking";
+  }
+
+  function updateContextualButtons(nudge) {
+    const trigger = String(nudge?.trigger || "").toLowerCase();
+    const isTaskLike = ["task_overdue", "task_unfinished", "timetable_reminder", "timetable_unstarted", "upcoming_activity", "study_reminder", "deadline_approaching", "activity_missed"].includes(trigger);
+    const isPlanLike = ["no_timetable", "morning_plan", "activity_missed", "task_overdue", "task_unfinished", "overload_warning"].includes(trigger);
+    const isLateLike = ["late_night", "unusually_late", "sleep_reminder", "task_unfinished", "activity_missed"].includes(trigger);
+    if (btnDone) btnDone.style.display = isTaskLike ? "" : "none";
+    if (btnReplan) btnReplan.style.display = isPlanLike ? "" : "none";
+    if (btnTomorrow) btnTomorrow.style.display = isLateLike ? "" : "none";
+  }
 
   function setPose(pose) {
     const valid = ["idle", "wave", "happy", "celebrate", "speaking", "think", "concerned", "curious", "sleepy"];
@@ -442,7 +515,7 @@
 
   function updatePose() {
     if (isActing) setPose("think");
-    else if (activeNudge) setPose(activeNudge.pose || "speaking");
+    else if (activeNudge) setPose(derivePoseForNudge(activeNudge));
     else if (isHovered) setPose("wave");
     else setPose("idle");
   }
@@ -485,6 +558,7 @@
     activeNudge = nudge;
     menu.classList.remove("open");
     bubbleMsg.textContent = nudge.message;
+    updateContextualButtons(nudge);
     showError("");
     bubble.classList.add("open");
     updatePose();
@@ -544,6 +618,7 @@
   avatar.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || isDragging) return;
     isDragging = true;
+    root.classList.add("is-dragging");
     activePointerId = e.pointerId;
     dragMoved = false;
     startX = lastX = e.screenX;
@@ -589,6 +664,7 @@
     }
     const releasedId = activePointerId;
     isDragging = false;
+    root.classList.remove("is-dragging");
     activePointerId = null;
     if (throttleTimer !== null) {
       clearTimeout(throttleTimer);
@@ -678,6 +754,7 @@
         const res = await desktop.performFloatingAction({
           action,
           minutes,
+          dndMinutes: action === "dnd" ? 30 : undefined,
           nudge: nudgeSnapshot,
         });
         if (res && res.ok === false) {
@@ -699,8 +776,12 @@
 
   document.getElementById("btn-talk").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("talk"); });
   document.getElementById("btn-doing").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("doing"); });
+  document.getElementById("btn-done").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("done"); });
+  document.getElementById("btn-replan").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("replan"); });
+  document.getElementById("btn-tomorrow").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("continue_tomorrow"); });
   document.getElementById("btn-snooze-10").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("snooze", 10); });
   document.getElementById("btn-snooze-25").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("snooze", 25); });
+  document.getElementById("btn-dnd").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("dnd"); });
   document.getElementById("btn-dismiss").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("dismiss"); });
 
   function applyPresenceClass(state, edge) {
@@ -709,7 +790,8 @@
       "presence-entering-left",
       "presence-entering-right",
       "presence-exiting-left",
-      "presence-exiting-right"
+      "presence-exiting-right",
+      "presence-hidden"
     );
     if (state === "ENTERING") {
       void root.offsetWidth;
@@ -717,6 +799,8 @@
     } else if (state === "EXITING") {
       void root.offsetWidth;
       root.classList.add(`presence-exiting-${side}`);
+    } else if (state === "IDLE_HIDDEN" || state === "SNOOZED" || state === "DND") {
+      root.classList.add("presence-hidden");
     }
   }
 

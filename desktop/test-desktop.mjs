@@ -601,16 +601,19 @@ test("FloatingManager autonomous presence state machine transitions cleanly", ()
   assert(fm.presenceState === "IDLE_HIDDEN", `Expected IDLE_HIDDEN, got ${fm.presenceState}`);
   assert(fm.shouldShow() === false, "Should stay hidden when idle in autonomous mode");
 
-  // Main window visible suppresses autonomous appearance
+  // Main window visible queues the nudge and replays it automatically once hidden
   fm.setSuppressedByMainWindow(true);
   assert(fm.showNudge({ id: "n-sup", message: "Hi!" }) === false, "Should not show while main window is open");
+  assert(fm._pendingNudge?.id === "n-sup", "Should queue pending nudge while main window is open");
   fm.setSuppressedByMainWindow(false);
-
-  // Nudge triggers ENTERING without stealing focus
-  assert(fm.showNudge({ id: "n-auto", message: "Time to stretch!" }) === true, "Nudge should trigger autonomous entrance");
-  assert(fm.presenceState === "ENTERING", `Expected ENTERING, got ${fm.presenceState}`);
+  assert(fm.presenceState === "ENTERING", `Expected ENTERING from replayed nudge, got ${fm.presenceState}`);
   assert(fm.shouldShow() === true, "Should be visible during ENTERING");
   assert(win.sent.some((m) => m.ch === "companion:floating-presence" && m.data.state === "ENTERING"), "Should notify renderer of ENTERING");
+  assert(win.sent.some((m) => m.ch === "companion:floating-nudge" && m.data.id === "n-sup"), "Should replay queued nudge to renderer");
+
+  // Subsequent nudge while already visible transitions cleanly to VISIBLE
+  assert(fm.showNudge({ id: "n-auto", message: "Time to stretch!" }) === true, "Nudge should show while visible");
+  assert(fm.presenceState === "VISIBLE", `Expected VISIBLE when already open, got ${fm.presenceState}`);
 
   // Dragging moves into INTERACTING and pauses auto-hide
   fm.beginMove();

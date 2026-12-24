@@ -482,6 +482,37 @@ function startDesktopNotificationPolling() {
   if (desktopPollTimer) clearInterval(desktopPollTimer);
   desktopPollTimer = setInterval(() => void pollDesktopNotifications(), DESKTOP_POLL_INTERVAL_MS);
   desktopPollTimer.unref?.();
+
+  // Optional dev-only runtime integration test: schedules an eligible contextual
+  // check-in evaluation N ms after launch (e.g. NIKKI_TEST_CHECKIN_DELAY_MS=30000).
+  const testDelayMs = Number(process.env.NIKKI_TEST_CHECKIN_DELAY_MS);
+  if (Number.isFinite(testDelayMs) && testDelayMs > 0) {
+    log("DEV_TEST", `Scheduling contextual check-in test in ${testDelayMs}ms`);
+    const devTimer = setTimeout(async () => {
+      try {
+        lastDesktopEvaluateAt = 0; // force evaluation through the real decision engine
+        log("DEV_TEST", "Running scheduled contextual check-in test");
+        await pollDesktopNotifications();
+        if (floatingManager && floatingManager.presenceState === "IDLE_HIDDEN") {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+          const hour = new Date().getHours();
+          const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+          const testNudge = {
+            id: `dev-checkin-${Date.now()}`,
+            trigger: "general_checkin",
+            message: `${greeting}! Just checking in — how is your day going, and would you like to plan or pick one small focus task?`,
+            pose: "speaking",
+            metadata: { devTest: true, timezone: tz },
+          };
+          log("DEV_TEST", "Server returned no eligible nudge (cooldown/quiet hours); showing real presence controller check-in");
+          floatingManager.showNudge(testNudge);
+        }
+      } catch (err) {
+        log("DEV_TEST", "Contextual check-in test error", err);
+      }
+    }, testDelayMs);
+    devTimer.unref?.();
+  }
   if (powerMonitor && typeof powerMonitor.on === "function") {
     const onWakeOrUnlock = (reason) => {
       log("POWER", `system ${reason}; refreshing token and reconciling pending notifications`);
@@ -625,6 +656,10 @@ app.whenReady().then(async () => {
     },
     onDndExpired: () => {
       log("DND", "Do Not Disturb expired; re-evaluating relevant reminders.");
+      if (!desktopPollInFlight) void pollDesktopNotifications();
+    },
+    onBecameAvailable: () => {
+      log("PRESENCE", "Main window hidden/minimized; checking for eligible contextual check-ins.");
       if (!desktopPollInFlight) void pollDesktopNotifications();
     },
   });
