@@ -560,6 +560,119 @@ test("FloatingManager resizes to content while preserving bottom-right anchor", 
   fm.destroy();
 });
 
+test("FloatingManager moveBy uses setPosition (prevents DPI size inflation) and clamps oversized bounds", () => {
+  let stopped = false;
+  const detector = { check: async () => ({ suppressed: false, quietTime: false, stateCode: 5 }), stop: () => { stopped = true; } };
+  const fm = new FloatingManager({ baseUrl: "http://localhost:3000", fullscreenDetector: detector });
+  const win = fm.create();
+
+  let setBoundsCalls = 0;
+  let setPosCalls = 0;
+  const origSetBounds = win.setBounds.bind(win);
+  const origSetPosition = win.setPosition.bind(win);
+  win.setBounds = (b) => { setBoundsCalls++; return origSetBounds(b); };
+  win.setPosition = (x, y) => { setPosCalls++; return origSetPosition(x, y); };
+
+  fm.beginMove();
+  fm.moveBy(-20, -15);
+  fm.moveBy(-10, -10);
+  fm.finishMove();
+  assert(setPosCalls >= 2, `Expected setPosition calls during moveBy, got ${setPosCalls}`);
+  assert(setBoundsCalls === 0, `Expected 0 setBounds calls during drag, got ${setBoundsCalls}`);
+
+  // setContentSize must clamp to max allowed dimensions (380x420)
+  fm.setContentSize(1528, 952);
+  const clamped = win.getBounds();
+  assert(clamped.width <= 380 && clamped.height <= 420, `Expected clamped size <= 380x420, got ${clamped.width}x${clamped.height}`);
+
+  // ensureOnScreenBounds must reset oversized window bounds back to safe target size
+  win.setBounds({ x: 4, y: 4, width: 1528, height: 952 });
+  fm.ensureOnScreenBounds();
+  const reset = win.getBounds();
+  assert(reset.width <= 380 && reset.height <= 420, `Expected reset size <= 380x420, got ${reset.width}x${reset.height}`);
+
+  fm.destroy();
+  assert(stopped === true, "destroy() should call fullscreenDetector.stop()");
+});
+
+test("FloatingManager autonomous presence state machine transitions cleanly", () => {
+  const fm = new FloatingManager({ baseUrl: "http://localhost:3000", autonomousPresence: true });
+  const win = fm.create();
+  assert(fm.presenceState === "IDLE_HIDDEN", `Expected IDLE_HIDDEN, got ${fm.presenceState}`);
+  assert(fm.shouldShow() === false, "Should stay hidden when idle in autonomous mode");
+
+  // Main window visible suppresses autonomous appearance
+  fm.setSuppressedByMainWindow(true);
+  assert(fm.showNudge({ id: "n-sup", message: "Hi!" }) === false, "Should not show while main window is open");
+  fm.setSuppressedByMainWindow(false);
+
+  // Nudge triggers ENTERING without stealing focus
+  assert(fm.showNudge({ id: "n-auto", message: "Time to stretch!" }) === true, "Nudge should trigger autonomous entrance");
+  assert(fm.presenceState === "ENTERING", `Expected ENTERING, got ${fm.presenceState}`);
+  assert(fm.shouldShow() === true, "Should be visible during ENTERING");
+  assert(win.sent.some((m) => m.ch === "companion:floating-presence" && m.data.state === "ENTERING"), "Should notify renderer of ENTERING");
+
+  // Dragging moves into INTERACTING and pauses auto-hide
+  fm.beginMove();
+  assert(fm.presenceState === "INTERACTING", `Expected INTERACTING on drag, got ${fm.presenceState}`);
+  fm.finishMove();
+  assert(fm.presenceState === "VISIBLE", `Expected VISIBLE after drag, got ${fm.presenceState}`);
+
+  // Snooze blocks nudges until expiry
+  fm.snoozeFor(10);
+  assert(fm.presenceState === "EXITING" || fm.presenceState === "SNOOZED", `Expected EXITING/SNOOZED, got ${fm.presenceState}`);
+  assert(fm.showNudge({ id: "n-snz", message: "Blocked!" }) === false, "Snooze must block nudges");
+
+  // DND blocks nudges
+  fm.setDnd(true);
+  assert(fm.presenceState === "DND", `Expected DND, got ${fm.presenceState}`);
+  assert(fm.showNudge({ id: "n-dnd", message: "Blocked!" }) === false, "DND must block nudges");
+
+  // Fullscreen suppression blocks autonomous nudges
+  fm.setDnd(false);
+  fm.snoozedUntil = null;
+  fm.suppressedByFullscreen = true;
+  assert(fm.showNudge({ id: "n-fs", message: "Blocked!" }) === false, "Fullscreen must block nudges");
+  fm.suppressedByFullscreen = false;
+
+  // Manual bringToFront fallback still works
+  fm.bringToFront();
+  assert(fm.presenceState === "VISIBLE", `Expected VISIBLE after bringToFront, got ${fm.presenceState}`);
+  assert(fm.shouldShow() === true, "bringToFront should show Nikki");
+
+  fm.destroy();
+});
+
+test("FloatingManager timed DND persists across restarts and clears expired state cleanly", () => {
+  const fm = new FloatingManager({ baseUrl: "http://localhost:3000", autonomousPresence: true });
+  fm.create();
+
+  // Timed DND (30 min) persists dndUntil and blocks nudges
+  fm.setDndFor({ minutes: 30 });
+  assert(fm.dnd === true && fm.dndMode === "timed", "Timed DND should be active");
+  assert(typeof fm.dndUntil === "number" && fm.dndUntil > Date.now(), "dndUntil should be in the future");
+  assert(fm.store.get("dnd") === true && fm.store.get("dndUntil") === fm.dndUntil, "DND should persist to store");
+  assert(fm.showNudge({ id: "dnd-blk", message: "Nope" }) === false, "Timed DND must block nudges");
+
+  // Focus DND clears only when clearFocusDnd() is called
+  fm.setDndFor({ mode: "focus" });
+  assert(fm.dnd === true && fm.dndMode === "focus" && fm.dndUntil === null, "Focus DND should stay active without timer");
+  let expiredCalled = false;
+  fm.onDndExpired = () => { expiredCalled = true; };
+  fm.clearFocusDnd();
+  assert(fm.dnd === false && expiredCalled === true, "clearFocusDnd should resume and trigger re-evaluation callback");
+
+  // Simulate restart with expired persisted DND -> auto-resumes on construction
+  fm.store.set("dnd", true);
+  fm.store.set("dndMode", "timed");
+  fm.store.set("dndUntil", Date.now() - 60_000);
+  const fm2 = new FloatingManager({ baseUrl: "http://localhost:3000", autonomousPresence: true });
+  assert(fm2.dnd === false && fm2.dndUntil === null, "Expired persisted DND should auto-resume on restart");
+  fm2.destroy();
+
+  fm.destroy();
+});
+
 test("FloatingManager hides when paused, DND, or fullscreen suppressed", () => {
   const fm = new FloatingManager({ baseUrl: "http://localhost:3000" });
   fm.create();

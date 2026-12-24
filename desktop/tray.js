@@ -141,6 +141,23 @@ class TrayManager {
           }
         },
       },
+      ...(this.callbacks.onSetDndDuration
+        ? [
+            {
+              label: "Do Not Disturb For…",
+              submenu: [
+                { label: "15 minutes", click: () => this.callbacks.onSetDndDuration({ minutes: 15 }) },
+                { label: "30 minutes", click: () => this.callbacks.onSetDndDuration({ minutes: 30 }) },
+                { label: "1 hour", click: () => this.callbacks.onSetDndDuration({ minutes: 60 }) },
+                { label: "2 hours", click: () => this.callbacks.onSetDndDuration({ minutes: 120 }) },
+                { label: "Until focus session ends", click: () => this.callbacks.onSetDndDuration({ mode: "focus" }) },
+                { label: "Until I resume", click: () => this.callbacks.onSetDndDuration({ mode: "manual" }) },
+                { type: "separator" },
+                { label: "Resume now", click: () => this.callbacks.onSetDndDuration({ clear: true }) },
+              ],
+            },
+          ]
+        : []),
       {
         label: "Allow Over Full-Screen",
         type: "checkbox",
@@ -152,6 +169,21 @@ class TrayManager {
           }
         },
       },
+      ...(this.callbacks.onToggleActivityAwareness
+        ? [
+            {
+              label: "Activity awareness (private)",
+              type: "checkbox",
+              checked: this.callbacks.getActivityAwareness
+                ? Boolean(this.callbacks.getActivityAwareness())
+                : false,
+              click: () => {
+                console.log("[Tray] Clicked: Activity awareness (private)");
+                this.callbacks.onToggleActivityAwareness();
+              },
+            },
+          ]
+        : []),
       {
         label: "Launch at login",
         type: "checkbox",

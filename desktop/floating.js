@@ -19,11 +19,27 @@ const path = require("path");
 const DEFAULT_WIDTH = 112;
 const DEFAULT_HEIGHT = 112;
 const MIN_CONTENT_SIZE = 108;
+const MAX_CONTENT_WIDTH = 380;
+const MAX_CONTENT_HEIGHT = 420;
 const EDGE_PADDING = 24;
 const SNAP_THRESHOLD = 16;
-const Z_ORDER_WATCHDOG_MS = 1500;
+const Z_ORDER_WATCHDOG_MS = 15_000;
+const FULLSCREEN_POLL_MS = 30_000;
 const SHOW_FALLBACK_TIMEOUT_MS = 2500;
+const PRESENCE_ENTER_MS = 320;
+const PRESENCE_EXIT_MS = 240;
+const PRESENCE_IDLE_HIDE_MS = 90_000;
 const IS_NIKKI_DEBUG = process.env.NIKKI_DEBUG === "1";
+
+const PRESENCE_STATES = Object.freeze({
+  IDLE_HIDDEN: "IDLE_HIDDEN",
+  ENTERING: "ENTERING",
+  VISIBLE: "VISIBLE",
+  INTERACTING: "INTERACTING",
+  EXITING: "EXITING",
+  SNOOZED: "SNOOZED",
+  DND: "DND",
+});
 
 function buildRetryFallbackHtml(targetUrl) {
   const safeUrl = JSON.stringify(targetUrl);
@@ -177,6 +193,7 @@ class FloatingManager {
     this.baseUrl = options.baseUrl;
     this.fullscreenDetector = options.fullscreenDetector || null;
     this.onStateChange = options.onStateChange || (() => {});
+    this.onDndExpired = options.onDndExpired || (() => {});
     this.store = createSettingsStore();
 
     /** @type {BrowserWindow | null} */
@@ -188,6 +205,24 @@ class FloatingManager {
         : Boolean(this.store.get("visible", true));
     this.paused = Boolean(this.store.get("paused", false));
     this.dnd = Boolean(this.store.get("dnd", false));
+    const savedDndUntil = this.store.get("dndUntil", null);
+    this.dndUntil = typeof savedDndUntil === "number" && Number.isFinite(savedDndUntil) ? savedDndUntil : null;
+    this.dndMode = this.store.get("dndMode", null) || (this.dnd ? "manual" : null);
+    this._dndTimer = null;
+
+    // Recover persisted DND expiration across application restarts.
+    if (this.dnd && this.dndMode === "timed" && this.dndUntil) {
+      if (Date.now() >= this.dndUntil) {
+        this.dnd = false;
+        this.dndUntil = null;
+        this.dndMode = null;
+        this.store.set("dnd", false);
+        this.store.set("dndUntil", null);
+        this.store.set("dndMode", null);
+      } else {
+        this._scheduleDndExpiry(this.dndUntil);
+      }
+    }
     this.minimized = Boolean(this.store.get("minimized", false));
     this.allowOverFullscreen = Boolean(this.store.get("allowOverFullscreen", false));
     this.suppressedByFullscreen = false;
@@ -204,7 +239,29 @@ class FloatingManager {
     this._intentionalHide = false;
     this._usingFallbackPage = false;
     this._displayListenersAttached = false;
+    this._reclampHandler = null;
+    this._targetSize = { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
     this._isDragging = false;
+
+    // Event-driven autonomous presence controller (Phase 3)
+    this.autonomousPresence = Boolean(options.autonomousPresence);
+    this.presenceState =
+      this.paused || this.dnd
+        ? PRESENCE_STATES.DND
+        : this.autonomousPresence
+          ? PRESENCE_STATES.IDLE_HIDDEN
+          : this.visible
+            ? PRESENCE_STATES.VISIBLE
+            : PRESENCE_STATES.IDLE_HIDDEN;
+    this.snoozedUntil = null;
+    this._hasActiveNudge = false;
+    this._manualOverride = false;
+    this._interacting = false;
+    this._enterTimer = null;
+    this._exitTimer = null;
+    this._idleHideTimer = null;
+    this._snoozeTimer = null;
+    this._presenceEdge = "right";
   }
 
   /**
@@ -216,6 +273,7 @@ class FloatingManager {
     }
 
     const size = this._resolveInitialSize();
+    this._targetSize = { width: size.width, height: size.height };
     const pos = this._resolveInitialPosition(size);
 
     // ── Task 4: Ensure minimum size and correct initial position ────────
@@ -288,11 +346,13 @@ class FloatingManager {
       visibleOnFullScreen: this.allowOverFullscreen,
     });
 
-    const logBounds = (reason) => {
-      try { console.log(`[Floating] ${reason} bounds=${JSON.stringify(this.window?.getBounds?.())}`); } catch {}
-    };
-    this.window.on("move", () => logBounds("move"));
-    this.window.on("resize", () => logBounds("resize"));
+    if (IS_NIKKI_DEBUG) {
+      const logBounds = (reason) => {
+        try { console.log(`[Floating] ${reason} bounds=${JSON.stringify(this.window?.getBounds?.())}`); } catch {}
+      };
+      this.window.on("move", () => logBounds("move"));
+      this.window.on("resize", () => logBounds("resize"));
+    }
 
     const floatingHtmlPath = path.join(__dirname, "floating.html");
     this._usingFallbackPage = false;
@@ -493,8 +553,8 @@ class FloatingManager {
    */
   _resolveInitialSize() {
     return {
-      width: Math.max(MIN_CONTENT_SIZE, Math.min(380, Number(this.store.get("width", DEFAULT_WIDTH)) || DEFAULT_WIDTH)),
-      height: Math.max(MIN_CONTENT_SIZE, Math.min(700, Number(this.store.get("height", DEFAULT_HEIGHT)) || DEFAULT_HEIGHT)),
+      width: Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_WIDTH, Number(this.store.get("width", DEFAULT_WIDTH)) || DEFAULT_WIDTH)),
+      height: Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_HEIGHT, Number(this.store.get("height", DEFAULT_HEIGHT)) || DEFAULT_HEIGHT)),
     };
   }
 
@@ -538,9 +598,9 @@ class FloatingManager {
     if (this._displayListenersAttached) return;
     this._displayListenersAttached = true;
 
-    const reclamp = () => {
+    this._reclampHandler = () => {
       if (!this.window || this.window.isDestroyed()) return;
-      const { width, height } = this.window.getBounds();
+      const { width, height } = this._targetSize;
       const [x, y] = this.window.getPosition();
       const display = screen.getDisplayNearestPoint({ x: x + width / 2, y: y + height / 2 });
       const clamped = clampPositionToWorkArea(
@@ -551,13 +611,15 @@ class FloatingManager {
         display.workArea,
         false
       );
-      this.window.setBounds({ ...clamped, width, height });
+      if (clamped.x !== x || clamped.y !== y) {
+        this.window.setPosition(clamped.x, clamped.y);
+      }
       this._savePosition(clamped.x, clamped.y, display.id);
     };
 
-    screen.on("display-metrics-changed", reclamp);
-    screen.on("display-added", reclamp);
-    screen.on("display-removed", reclamp);
+    screen.on("display-metrics-changed", this._reclampHandler);
+    screen.on("display-added", this._reclampHandler);
+    screen.on("display-removed", this._reclampHandler);
   }
 
   /**
@@ -578,22 +640,29 @@ class FloatingManager {
     };
 
     poll();
-    this._fullscreenTimer = setInterval(poll, 3500);
+    this._fullscreenTimer = setInterval(poll, FULLSCREEN_POLL_MS);
   }
 
   beginMove() {
     this._isDragging = true;
+    if (this.presenceState === PRESENCE_STATES.VISIBLE || this.presenceState === PRESENCE_STATES.ENTERING) {
+      this._setPresenceState(PRESENCE_STATES.INTERACTING);
+    }
+    this._clearIdleHideTimer();
   }
 
   /**
-   * Move window by (dx, dy) from a renderer drag gesture and persist position.
+   * Move window by (dx, dy) from a renderer drag gesture.
+   * Uses setPosition (never setBounds) so fractional DPI scaling (e.g. 125%)
+   * can never progressively inflate the window width/height.
    */
   moveBy(dx, dy) {
     if (!this.window || this.window.isDestroyed()) return;
-    const bounds = this.window.getBounds();
-    const { x: curX, y: curY, width, height } = bounds;
-    const targetX = curX + dx;
-    const targetY = curY + dy;
+    if (!dx && !dy) return;
+    const [curX, curY] = this.window.getPosition();
+    const { width, height } = this._targetSize;
+    const targetX = curX + Math.round(dx);
+    const targetY = curY + Math.round(dy);
 
     const display = screen.getDisplayNearestPoint({
       x: targetX + Math.round(width / 2),
@@ -609,37 +678,54 @@ class FloatingManager {
       false
     );
 
-    this.window.setBounds({ ...clamped, width, height });
+    if (clamped.x !== curX || clamped.y !== curY) {
+      this.window.setPosition(clamped.x, clamped.y);
+    }
   }
 
   finishMove() {
     this._isDragging = false;
     if (!this.window || this.window.isDestroyed()) return;
-    const bounds = this.window.getBounds();
-    const display = screen.getDisplayNearestPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+    const [curX, curY] = this.window.getPosition();
+    const { width, height } = this._targetSize;
+    const display = screen.getDisplayNearestPoint({
+      x: curX + Math.round(width / 2),
+      y: curY + Math.round(height / 2),
+    });
     const snapped = clampPositionToWorkArea(
-      bounds.x,
-      bounds.y,
-      bounds.width,
-      bounds.height,
+      curX,
+      curY,
+      width,
+      height,
       display.workArea,
       true
     );
-    if (snapped.x !== bounds.x || snapped.y !== bounds.y) {
-      this.window.setBounds({ ...snapped, width: bounds.width, height: bounds.height });
+    if (snapped.x !== curX || snapped.y !== curY) {
+      this.window.setPosition(snapped.x, snapped.y);
     }
     this._savePosition(snapped.x, snapped.y, display.id);
-    console.log(`[Floating] drag end bounds=${JSON.stringify({ ...snapped, width: bounds.width, height: bounds.height })} display=${display.id}`);
+    if (this.presenceState === PRESENCE_STATES.INTERACTING && !this._interacting) {
+      this._setPresenceState(PRESENCE_STATES.VISIBLE);
+      if (this.autonomousPresence && !this._manualOverride) {
+        this._scheduleIdleHide();
+      }
+    }
+    if (IS_NIKKI_DEBUG) {
+      console.log(`[Floating] drag end bounds=${JSON.stringify({ ...snapped, width, height })} display=${display.id}`);
+    }
   }
 
   setContentSize(width, height) {
     if (!this.window || this.window.isDestroyed() || this._isDragging) return;
+    const nextWidth = Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_WIDTH, Math.ceil(width)));
+    const nextHeight = Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_HEIGHT, Math.ceil(height)));
+    if (this._targetSize.width === nextWidth && this._targetSize.height === nextHeight) return;
     const bounds = this.window.getBounds();
-    const nextWidth = Math.max(MIN_CONTENT_SIZE, Math.min(380, Math.ceil(width)));
-    const nextHeight = Math.max(MIN_CONTENT_SIZE, Math.min(700, Math.ceil(height)));
-    if (bounds.width === nextWidth && bounds.height === nextHeight) return;
-    const right = bounds.x + bounds.width;
-    const bottom = bounds.y + bounds.height;
+    const prevWidth = this._targetSize.width;
+    const prevHeight = this._targetSize.height;
+    this._targetSize = { width: nextWidth, height: nextHeight };
+    const right = bounds.x + prevWidth;
+    const bottom = bounds.y + prevHeight;
     const display = screen.getDisplayNearestPoint({ x: right - 1, y: bottom - 1 });
     const clamped = clampPositionToWorkArea(
       right - nextWidth,
@@ -651,7 +737,9 @@ class FloatingManager {
     );
     this.window.setBounds({ ...clamped, width: nextWidth, height: nextHeight });
     this._savePosition(clamped.x, clamped.y, display.id);
-    console.log(`[Floating] content resize bounds=${JSON.stringify({ ...clamped, width: nextWidth, height: nextHeight })}`);
+    if (IS_NIKKI_DEBUG) {
+      console.log(`[Floating] content resize bounds=${JSON.stringify({ ...clamped, width: nextWidth, height: nextHeight })}`);
+    }
   }
 
   _savePosition(x, y, displayId) {
@@ -660,26 +748,32 @@ class FloatingManager {
     if (displayId != null) {
       this.store.set("displayId", displayId);
     }
-    const bounds = this.window && !this.window.isDestroyed() ? this.window.getBounds() : null;
-    if (bounds) {
-      this.store.set("width", bounds.width);
-      this.store.set("height", bounds.height);
-    }
+    this.store.set("width", this._targetSize.width);
+    this.store.set("height", this._targetSize.height);
   }
 
   setVisible(visible) {
     this.visible = Boolean(visible);
     this.store.set("visible", this.visible);
     if (this.visible) {
-      // Explicitly showing Nikki overrides pause/DND so "Show Nikki" always makes her visible
+      // Explicitly showing Nikki overrides pause/DND/snooze so "Show Nikki" always works.
       this.paused = false;
       this.dnd = false;
+      this.snoozedUntil = null;
+      this._clearSnoozeTimer();
+      this._manualOverride = true;
       this.store.set("paused", false);
       this.store.set("dnd", false);
       if (!this.window || this.window.isDestroyed()) {
         this.create();
       }
       this.ensureOnScreenBounds();
+      this._setPresenceState(PRESENCE_STATES.VISIBLE);
+    } else {
+      this._manualOverride = false;
+      this._hasActiveNudge = false;
+      this._clearPresenceTimers();
+      this._setPresenceState(this.paused || this.dnd ? PRESENCE_STATES.DND : PRESENCE_STATES.IDLE_HIDDEN);
     }
     this._syncVisibility({ forceShow: this.visible });
     this._pushStateToRenderer();
@@ -689,17 +783,126 @@ class FloatingManager {
   setPaused(paused) {
     this.paused = Boolean(paused);
     this.store.set("paused", this.paused);
+    if (this.paused) {
+      this._manualOverride = false;
+      this._hasActiveNudge = false;
+      this._clearPresenceTimers();
+      this._setPresenceState(PRESENCE_STATES.DND);
+    } else if (!this.dnd) {
+      this._setPresenceState(
+        this.snoozedUntil && Date.now() < this.snoozedUntil
+          ? PRESENCE_STATES.SNOOZED
+          : PRESENCE_STATES.IDLE_HIDDEN
+      );
+    }
     this._syncVisibility();
     this._pushStateToRenderer();
     this.onStateChange(this.getState());
   }
 
+  _clearDndTimer() {
+    if (this._dndTimer) {
+      clearTimeout(this._dndTimer);
+      this._dndTimer = null;
+    }
+  }
+
+  _scheduleDndExpiry(untilMs) {
+    this._clearDndTimer();
+    const delay = Math.max(1000, untilMs - Date.now());
+    this._dndTimer = setTimeout(() => {
+      this._dndTimer = null;
+      if (this.isQuitting) return;
+      this.dnd = false;
+      this.dndUntil = null;
+      this.dndMode = null;
+      this.store.set("dnd", false);
+      this.store.set("dndUntil", null);
+      this.store.set("dndMode", null);
+      if (!this.paused) {
+        this._setPresenceState(
+          this.snoozedUntil && Date.now() < this.snoozedUntil
+            ? PRESENCE_STATES.SNOOZED
+            : PRESENCE_STATES.IDLE_HIDDEN
+        );
+      }
+      this._syncVisibility();
+      this._pushStateToRenderer();
+      this.onStateChange(this.getState());
+      this.onDndExpired();
+    }, delay);
+    this._dndTimer.unref?.();
+  }
+
   setDnd(dnd) {
+    this._clearDndTimer();
     this.dnd = Boolean(dnd);
+    this.dndUntil = null;
+    this.dndMode = this.dnd ? "manual" : null;
     this.store.set("dnd", this.dnd);
+    this.store.set("dndUntil", null);
+    this.store.set("dndMode", this.dndMode);
+    if (this.dnd) {
+      this._manualOverride = false;
+      this._hasActiveNudge = false;
+      this._clearPresenceTimers();
+      this._setPresenceState(PRESENCE_STATES.DND);
+    } else if (!this.paused) {
+      this._setPresenceState(
+        this.snoozedUntil && Date.now() < this.snoozedUntil
+          ? PRESENCE_STATES.SNOOZED
+          : PRESENCE_STATES.IDLE_HIDDEN
+      );
+    }
     this._syncVisibility();
     this._pushStateToRenderer();
     this.onStateChange(this.getState());
+  }
+
+  /**
+   * Timed or mode-based DND that persists across restarts:
+   *  - { minutes: 15 | 30 | 60 | 120 } -> timed auto-resume
+   *  - { mode: "focus" }               -> until active focus session ends
+   *  - { mode: "manual" }              -> until manually resumed
+   *  - { clear: true }                 -> resume immediately
+   */
+  setDndFor(options = {}) {
+    this._clearDndTimer();
+    if (options.clear) {
+      this.setDnd(false);
+      return;
+    }
+    if (options.mode === "focus") {
+      this.dnd = true;
+      this.dndUntil = null;
+      this.dndMode = "focus";
+    } else if (typeof options.minutes === "number" && options.minutes > 0) {
+      this.dnd = true;
+      this.dndUntil = Date.now() + Math.round(options.minutes) * 60_000;
+      this.dndMode = "timed";
+      this._scheduleDndExpiry(this.dndUntil);
+    } else {
+      this.dnd = true;
+      this.dndUntil = null;
+      this.dndMode = "manual";
+    }
+    this.store.set("dnd", this.dnd);
+    this.store.set("dndUntil", this.dndUntil);
+    this.store.set("dndMode", this.dndMode);
+    this._manualOverride = false;
+    this._hasActiveNudge = false;
+    this._clearPresenceTimers();
+    this._setPresenceState(PRESENCE_STATES.DND);
+    this._syncVisibility();
+    this._pushStateToRenderer();
+    this.onStateChange(this.getState());
+  }
+
+  clearFocusDnd() {
+    if (this.dnd && this.dndMode === "focus") {
+      this.setDnd(false);
+      this.onDndExpired();
+    }
   }
 
   setAllowOverFullscreen(allow) {
@@ -763,6 +966,14 @@ class FloatingManager {
     if (this.dnd) return false;
     if (this.suppressedByMainWindow) return false;
     if (this.suppressedByFullscreen && !this.allowOverFullscreen) return false;
+    if (this.autonomousPresence && !this._manualOverride) {
+      return (
+        this.presenceState === PRESENCE_STATES.ENTERING ||
+        this.presenceState === PRESENCE_STATES.VISIBLE ||
+        this.presenceState === PRESENCE_STATES.INTERACTING ||
+        this.presenceState === PRESENCE_STATES.EXITING
+      );
+    }
     return true;
   }
 
@@ -777,18 +988,26 @@ class FloatingManager {
   _startZOrderWatchdog() {
     if (this._zOrderTimer) return;
     this._zOrderTimer = setInterval(() => {
-      if (this.isQuitting || !this.shouldShow()) return;
+      if (this.isQuitting || !this.shouldShow() || this._isDragging) return;
       if (!this.window || this.window.isDestroyed()) {
         this.create();
         return;
       }
+      let needsTopmost = false;
       if (typeof this.window.isMinimized === "function" && this.window.isMinimized()) {
         this.window.restore();
+        needsTopmost = true;
       }
       if (!this.window.isVisible()) {
         this.window.showInactive();
+        needsTopmost = true;
       }
-      this._assertTopmost();
+      if (typeof this.window.isAlwaysOnTop === "function" && !this.window.isAlwaysOnTop()) {
+        needsTopmost = true;
+      }
+      if (needsTopmost) {
+        this._assertTopmost();
+      }
     }, Z_ORDER_WATCHDOG_MS);
   }
 
@@ -798,7 +1017,11 @@ class FloatingManager {
     if (!bounds) return;
 
     const displays = screen.getAllDisplays();
-    const hasZeroSize = bounds.width < MIN_CONTENT_SIZE || bounds.height < MIN_CONTENT_SIZE;
+    const hasInvalidSize =
+      bounds.width < MIN_CONTENT_SIZE ||
+      bounds.height < MIN_CONTENT_SIZE ||
+      bounds.width > MAX_CONTENT_WIDTH ||
+      bounds.height > MAX_CONTENT_HEIGHT;
     const intersectsAny = displays.some((d) => {
       const wa = d.workArea;
       return (
@@ -809,11 +1032,12 @@ class FloatingManager {
       );
     });
 
-    if (hasZeroSize || !intersectsAny) {
+    if (hasInvalidSize || !intersectsAny) {
       const primary = screen.getPrimaryDisplay();
       const wa = primary.workArea;
-      const width = Math.max(MIN_CONTENT_SIZE, bounds.width || DEFAULT_WIDTH);
-      const height = Math.max(MIN_CONTENT_SIZE, bounds.height || DEFAULT_HEIGHT);
+      const width = Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_WIDTH, this._targetSize.width || DEFAULT_WIDTH));
+      const height = Math.max(MIN_CONTENT_SIZE, Math.min(MAX_CONTENT_HEIGHT, this._targetSize.height || DEFAULT_HEIGHT));
+      this._targetSize = { width, height };
       const x = Math.round(wa.x + wa.width - width - EDGE_PADDING);
       const y = Math.round(wa.y + wa.height - height - EDGE_PADDING);
       if (typeof this.window.setBounds === "function") {
@@ -825,10 +1049,159 @@ class FloatingManager {
     }
   }
 
+  _computeNearestEdge() {
+    try {
+      const pos = this.window && !this.window.isDestroyed() ? this.window.getPosition() : [0, 0];
+      const [x, y] = pos;
+      const { width, height } = this._targetSize;
+      const display = screen.getDisplayNearestPoint({ x: x + width / 2, y: y + height / 2 });
+      const wa = display?.workArea;
+      if (!wa) return "right";
+      const distLeft = Math.abs(x - wa.x);
+      const distRight = Math.abs((wa.x + wa.width) - (x + width));
+      return distLeft < distRight ? "left" : "right";
+    } catch {
+      return "right";
+    }
+  }
+
+  _clearIdleHideTimer() {
+    if (this._idleHideTimer) {
+      clearTimeout(this._idleHideTimer);
+      this._idleHideTimer = null;
+    }
+  }
+
+  _clearSnoozeTimer() {
+    if (this._snoozeTimer) {
+      clearTimeout(this._snoozeTimer);
+      this._snoozeTimer = null;
+    }
+  }
+
+  _clearPresenceTimers() {
+    if (this._enterTimer) {
+      clearTimeout(this._enterTimer);
+      this._enterTimer = null;
+    }
+    if (this._exitTimer) {
+      clearTimeout(this._exitTimer);
+      this._exitTimer = null;
+    }
+    this._clearIdleHideTimer();
+  }
+
+  _setPresenceState(nextState) {
+    if (this.presenceState !== nextState) {
+      this.presenceState = nextState;
+      if (IS_NIKKI_DEBUG) {
+        console.log(`[Floating] presence -> ${nextState} (edge=${this._presenceEdge})`);
+      }
+    }
+    this._pushPresenceToRenderer();
+  }
+
+  _pushPresenceToRenderer() {
+    if (!this.window || this.window.isDestroyed()) return;
+    this.window.webContents.send("companion:floating-presence", {
+      state: this.presenceState,
+      edge: this._presenceEdge,
+      snoozedUntil: this.snoozedUntil,
+    });
+  }
+
+  _scheduleIdleHide(delayMs = PRESENCE_IDLE_HIDE_MS) {
+    this._clearIdleHideTimer();
+    if (!this.autonomousPresence || this._manualOverride || this._isDragging || this._interacting) {
+      return;
+    }
+    this._idleHideTimer = setTimeout(() => {
+      this._idleHideTimer = null;
+      if (this.isQuitting || this._isDragging || this._interacting || this._manualOverride) return;
+      this.dismissAutonomous();
+    }, delayMs);
+    this._idleHideTimer.unref?.();
+  }
+
+  setInteracting(active) {
+    const next = Boolean(active);
+    this._interacting = next;
+    if (next) {
+      this._clearIdleHideTimer();
+      if (
+        this.presenceState === PRESENCE_STATES.VISIBLE ||
+        this.presenceState === PRESENCE_STATES.ENTERING
+      ) {
+        this._setPresenceState(PRESENCE_STATES.INTERACTING);
+      }
+    } else if (!this._isDragging && this.presenceState === PRESENCE_STATES.INTERACTING) {
+      this._setPresenceState(PRESENCE_STATES.VISIBLE);
+      if (this.autonomousPresence && !this._manualOverride) {
+        this._scheduleIdleHide();
+      }
+    }
+  }
+
+  snoozeFor(minutes) {
+    const mins = Math.max(1, Number(minutes) || 10);
+    this._manualOverride = false;
+    this._hasActiveNudge = false;
+    this.snoozedUntil = Date.now() + mins * 60_000;
+    this._clearSnoozeTimer();
+    this._snoozeTimer = setTimeout(() => {
+      this._snoozeTimer = null;
+      this.snoozedUntil = null;
+      if (this.presenceState === PRESENCE_STATES.SNOOZED) {
+        this._setPresenceState(this.paused || this.dnd ? PRESENCE_STATES.DND : PRESENCE_STATES.IDLE_HIDDEN);
+      }
+      this.onStateChange(this.getState());
+    }, mins * 60_000);
+    this._snoozeTimer.unref?.();
+    this._beginExitTo(PRESENCE_STATES.SNOOZED);
+  }
+
+  dismissAutonomous() {
+    this._hasActiveNudge = false;
+    this._manualOverride = false;
+    const target =
+      this.paused || this.dnd
+        ? PRESENCE_STATES.DND
+        : this.snoozedUntil && Date.now() < this.snoozedUntil
+          ? PRESENCE_STATES.SNOOZED
+          : PRESENCE_STATES.IDLE_HIDDEN;
+    this._beginExitTo(target);
+  }
+
+  _beginExitTo(targetState) {
+    this._clearPresenceTimers();
+    if (!this.window || this.window.isDestroyed() || !this.window.isVisible()) {
+      this._setPresenceState(targetState);
+      this._syncVisibility();
+      this._pushStateToRenderer();
+      this.onStateChange(this.getState());
+      return;
+    }
+    this._presenceEdge = this._computeNearestEdge();
+    this._setPresenceState(PRESENCE_STATES.EXITING);
+    this._exitTimer = setTimeout(() => {
+      this._exitTimer = null;
+      if (this.isQuitting) return;
+      this._setPresenceState(targetState);
+      this._syncVisibility();
+      this._pushStateToRenderer();
+      this.onStateChange(this.getState());
+    }, PRESENCE_EXIT_MS);
+    this._exitTimer.unref?.();
+  }
+
   bringToFront() {
     this.visible = true;
     this.paused = false;
     this.dnd = false;
+    this.snoozedUntil = null;
+    this._clearSnoozeTimer();
+    this._clearPresenceTimers();
+    this._manualOverride = true;
     this.store.set("visible", true);
     this.store.set("paused", false);
     this.store.set("dnd", false);
@@ -836,6 +1209,8 @@ class FloatingManager {
       this.create();
     }
     this.ensureOnScreenBounds();
+    this._presenceEdge = this._computeNearestEdge();
+    this._setPresenceState(PRESENCE_STATES.VISIBLE);
     this._syncVisibility({ forceShow: true, focus: true });
     this._assertTopmost();
     this._pushStateToRenderer();
@@ -875,20 +1250,53 @@ class FloatingManager {
 
   /**
    * Forward a meaningful nudge from the existing proactive brain to the floating overlay.
+   * In autonomous mode, transitions IDLE_HIDDEN -> ENTERING -> VISIBLE without stealing focus.
    */
   showNudge(nudge) {
     if (!nudge || this.paused || this.dnd) return false;
+    if (this.snoozedUntil && Date.now() < this.snoozedUntil) return false;
     if (this.suppressedByFullscreen && !this.allowOverFullscreen) return false;
-    if (!this.visible) return false;
+    if (!this.visible && !this.autonomousPresence) return false;
 
+    this.visible = true;
     this.minimized = false;
     this.store.set("minimized", false);
-    this._syncVisibility();
-    this._pushStateToRenderer();
+    this._hasActiveNudge = true;
+    this._clearPresenceTimers();
 
+    if (!this.window || this.window.isDestroyed()) {
+      this.create();
+    }
+    this._presenceEdge = this._computeNearestEdge();
+
+    if (this.suppressedByMainWindow) {
+      this._setPresenceState(PRESENCE_STATES.IDLE_HIDDEN);
+      this._pushStateToRenderer();
+      return false;
+    }
+
+    const wasVisible = Boolean(this.window && !this.window.isDestroyed() && this.window.isVisible());
+    if (!wasVisible && this.autonomousPresence) {
+      this._setPresenceState(PRESENCE_STATES.ENTERING);
+      this._syncVisibility();
+      this._enterTimer = setTimeout(() => {
+        this._enterTimer = null;
+        if (this.isQuitting || this.presenceState !== PRESENCE_STATES.ENTERING) return;
+        this._setPresenceState(this._isDragging || this._interacting ? PRESENCE_STATES.INTERACTING : PRESENCE_STATES.VISIBLE);
+        this._scheduleIdleHide();
+      }, PRESENCE_ENTER_MS);
+      this._enterTimer.unref?.();
+    } else {
+      this._setPresenceState(this._isDragging || this._interacting ? PRESENCE_STATES.INTERACTING : PRESENCE_STATES.VISIBLE);
+      this._syncVisibility();
+      this._scheduleIdleHide();
+    }
+
+    this._pushStateToRenderer();
     if (this.window && !this.window.isDestroyed()) {
       this.window.webContents.send("companion:floating-nudge", nudge);
     }
+    this.onStateChange(this.getState());
     return true;
   }
 
@@ -897,16 +1305,25 @@ class FloatingManager {
       visible: this.visible,
       paused: this.paused,
       dnd: this.dnd,
+      dndUntil: this.dndUntil,
+      dndMode: this.dndMode,
       minimized: this.minimized,
       allowOverFullscreen: this.allowOverFullscreen,
       suppressedByFullscreen: this.suppressedByFullscreen,
       suppressedByMainWindow: this.suppressedByMainWindow,
       authenticated: this.authenticated,
+      presenceState: this.presenceState,
+      presenceEdge: this._presenceEdge,
+      snoozedUntil: this.snoozedUntil,
+      autonomousPresence: this.autonomousPresence,
     };
   }
 
   destroy() {
     this.isQuitting = true;
+    this._clearPresenceTimers();
+    this._clearSnoozeTimer();
+    this._clearDndTimer();
     if (this._fullscreenTimer) {
       clearInterval(this._fullscreenTimer);
       this._fullscreenTimer = null;
@@ -923,6 +1340,16 @@ class FloatingManager {
       clearTimeout(this._showFallbackTimer);
       this._showFallbackTimer = null;
     }
+    if (this._displayListenersAttached && this._reclampHandler && typeof screen?.removeListener === "function") {
+      screen.removeListener("display-metrics-changed", this._reclampHandler);
+      screen.removeListener("display-added", this._reclampHandler);
+      screen.removeListener("display-removed", this._reclampHandler);
+      this._displayListenersAttached = false;
+      this._reclampHandler = null;
+    }
+    if (this.fullscreenDetector && typeof this.fullscreenDetector.stop === "function") {
+      this.fullscreenDetector.stop();
+    }
     if (this.window && !this.window.isDestroyed()) {
       this.window.destroy();
     }
@@ -932,6 +1359,7 @@ class FloatingManager {
 
 module.exports = {
   FloatingManager,
+  PRESENCE_STATES,
   clampPositionToWorkArea,
   DEFAULT_WIDTH,
   DEFAULT_HEIGHT,

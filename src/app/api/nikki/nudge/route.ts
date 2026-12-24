@@ -3,8 +3,17 @@ import { requireAuthenticatedUser, ApiAuthError } from "@/lib/api/requireUser";
 import { connectToDatabase } from "@/lib/mongodb";
 import { NikkiNudgeModel, type NikkiNudgeDocument } from "@/models/NikkiNudge";
 import { NotificationPreferenceModel } from "@/models/NotificationPreference";
-import { buildNikkiContext } from "@/lib/nikki/context";
+import { buildNikkiContext, type ActivityCategory } from "@/lib/nikki/context";
 import { decideNikkiNudge } from "@/lib/nikki/decide";
+
+const VALID_ACTIVITY_CATEGORIES = new Set<ActivityCategory>([
+  "studying_reading",
+  "coding_work",
+  "entertainment",
+  "communication",
+  "meetings",
+  "unknown",
+]);
 import { speakNikkiNudge } from "@/lib/nikki/speak";
 import { signNudgeActionToken } from "@/lib/nikki/actionToken";
 import {
@@ -153,6 +162,18 @@ export async function GET(request: NextRequest) {
     const clientTimezone = request.nextUrl.searchParams.get("timezone");
     if (shouldEvaluate) {
       const context = await buildNikkiContext(user.uid, now, clientTimezone);
+      const rawCat = request.nextUrl.searchParams.get("activityCategory");
+      if (rawCat && VALID_ACTIVITY_CATEGORIES.has(rawCat as ActivityCategory)) {
+        const rawMins = Number(request.nextUrl.searchParams.get("activityMinutes"));
+        const rawIdle = Number(request.nextUrl.searchParams.get("idleSeconds"));
+        context.activityContext = {
+          category: rawCat as ActivityCategory,
+          durationMinutes: Number.isFinite(rawMins) ? Math.max(0, Math.min(1440, Math.round(rawMins))) : 0,
+          idleSeconds: Number.isFinite(rawIdle) ? Math.max(0, Math.min(86400, Math.round(rawIdle))) : 0,
+          localHour: context.currentHour,
+          focusActive: Boolean(context.activeFocusSession),
+        };
+      }
       const decision = decideNikkiNudge(context);
       if (decision.shouldSpeak) {
         const evaluated = await speakNikkiNudge(context, decision);

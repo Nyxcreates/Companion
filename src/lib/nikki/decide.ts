@@ -173,6 +173,99 @@ export function decideNikkiNudge(
     }
   }
 
+  // ── Guard 7: Suppress nonessential interventions during meetings / active Focus Mode ──
+  const activity = context.activityContext;
+  if (activity?.category === "meetings") {
+    return {
+      shouldSpeak: false,
+      reason: "User appears to be in a meeting; suppressing nonessential check-ins.",
+    };
+  }
+  const focusIsActive = Boolean(activity?.focusActive || context.activeFocusSession);
+  if (focusIsActive && !context.isFocusSessionJustFinished) {
+    return {
+      shouldSpeak: false,
+      reason: "Focus Mode is active; suppressing nonessential check-ins.",
+    };
+  }
+
+  // ── Context-Aware Interventions (privacy-preserving, ask rather than assume) ──
+  if (activity && activity.idleSeconds < 120) {
+    // A. Late-night work/study: gently ask whether urgent or can wait until tomorrow
+    if (
+      (activity.category === "coding_work" || activity.category === "studying_reading") &&
+      activity.durationMinutes >= 20 &&
+      (context.currentHour >= 22 || context.currentHour < 4)
+    ) {
+      const idempotencyKey = `${context.firebaseUid}:late_night:${context.localDate}:activity`;
+      if (!hasNudgeKeyToday(context, idempotencyKey)) {
+        return {
+          shouldSpeak: true,
+          trigger: "late_night",
+          priorityScore: 76,
+          idempotencyKey,
+          reason: `Late-night ${activity.category} session (~${activity.durationMinutes}m).`,
+          triggerContext: {
+            activityCategory: activity.category,
+            durationMinutes: activity.durationMinutes,
+            promptHint: "Hey, you're still working. Is this something urgent, or can we continue tomorrow?",
+          },
+        };
+      }
+    }
+
+    // B. Entertainment during a scheduled unstarted activity: ask if taking a break
+    if (
+      activity.category === "entertainment" &&
+      activity.durationMinutes >= 10 &&
+      context.unstartedStartedItems.length > 0
+    ) {
+      const item = context.unstartedStartedItems[0];
+      const bucket = Math.floor(context.totalMinutes / 90);
+      const idempotencyKey = `${context.firebaseUid}:activity_missed:${context.localDate}:ent:${bucket}`;
+      if (!hasNudgeKeyToday(context, idempotencyKey)) {
+        return {
+          shouldSpeak: true,
+          trigger: "activity_missed",
+          priorityScore: 68,
+          idempotencyKey,
+          reason: `Entertainment activity (~${activity.durationMinutes}m) while '${item.title}' is scheduled.`,
+          triggerContext: {
+            activityCategory: activity.category,
+            durationMinutes: activity.durationMinutes,
+            itemTitle: item.title,
+            itemStart: item.start,
+            uniqueKey: item.uniqueKey,
+            promptHint: "Taking a little break? Should we adjust your study session?",
+          },
+        };
+      }
+    }
+
+    // C. Extended continuous studying/coding session: gently ask about remaining work / short break
+    if (
+      (activity.category === "studying_reading" || activity.category === "coding_work") &&
+      activity.durationMinutes >= 75
+    ) {
+      const bucket = Math.floor(context.totalMinutes / 120);
+      const idempotencyKey = `${context.firebaseUid}:long_session:${context.localDate}:act:${bucket}`;
+      if (!hasNudgeKeyToday(context, idempotencyKey)) {
+        return {
+          shouldSpeak: true,
+          trigger: "long_session",
+          priorityScore: 64,
+          idempotencyKey,
+          reason: `Extended ${activity.category} session (~${activity.durationMinutes}m).`,
+          triggerContext: {
+            activityCategory: activity.category,
+            durationMinutes: activity.durationMinutes,
+            promptHint: "How much work is left? Would a short break help?",
+          },
+        };
+      }
+    }
+  }
+
   // ═════════════════════════════════════════════════════════════════════════════
   // PRIORITY 1: Immediate Real-Time Completions & Urgent Events
   // ═════════════════════════════════════════════════════════════════════════════

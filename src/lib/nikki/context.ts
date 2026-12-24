@@ -116,6 +116,22 @@ export interface JournalContext {
   hoursSinceEntry: number;
 }
 
+export type ActivityCategory =
+  | "studying_reading"
+  | "coding_work"
+  | "entertainment"
+  | "communication"
+  | "meetings"
+  | "unknown";
+
+export interface ActivityContext {
+  category: ActivityCategory;
+  durationMinutes: number;
+  idleSeconds: number;
+  localHour?: number;
+  focusActive?: boolean;
+}
+
 export interface MemoryContext {
   type: string;
   content: string;
@@ -218,6 +234,9 @@ export interface NikkiContextSnapshot {
   recentMoods: MoodContext[];
   hydrationCountToday: number;
   breakCountToday: number;
+
+  // Optional privacy-preserving desktop activity context (no window titles/app names)
+  activityContext?: ActivityContext | null;
 
   // App Presence & Absence
   lastSeenAt: Date | null;

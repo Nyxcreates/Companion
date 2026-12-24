@@ -46,6 +46,11 @@ export function DesktopBridge() {
     }
 
     let active = true;
+    const FATAL_TOKEN_ERRORS = new Set([
+      "auth/user-token-expired",
+      "auth/user-disabled",
+      "auth/invalid-user-token",
+    ]);
     const refreshToken = async (forceRefresh: boolean) => {
       try {
         const token = await firebaseUser.getIdToken(forceRefresh);
@@ -53,16 +58,22 @@ export function DesktopBridge() {
       } catch (error) {
         const code = (error as { code?: string })?.code || "unknown";
         console.warn("[Companion Desktop] Firebase token refresh failed.", code);
-        if (active) desktop.reportAuthToken?.(null);
+        // Only clear the token on unrecoverable auth failures, never on transient offline/sleep errors.
+        if (active && FATAL_TOKEN_ERRORS.has(code)) {
+          desktop.reportAuthToken?.(null);
+        }
       }
     };
 
+    const handleOnline = () => void refreshToken(true);
     const unsubscribe = desktop.onAuthTokenRefreshRequest?.(() => void refreshToken(true));
+    window.addEventListener("online", handleOnline);
     void refreshToken(false);
     const timer = setInterval(() => void refreshToken(true), 45 * 60_000);
     return () => {
       active = false;
       unsubscribe?.();
+      window.removeEventListener("online", handleOnline);
       clearInterval(timer);
     };
   }, [firebaseUser]);

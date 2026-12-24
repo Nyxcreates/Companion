@@ -42,6 +42,28 @@
     background: transparent;
   }
 
+  @keyframes nikki-enter-right {
+    from { opacity: 0; transform: translate3d(28px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes nikki-enter-left {
+    from { opacity: 0; transform: translate3d(-28px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes nikki-exit-right {
+    from { opacity: 1; transform: translate3d(0, 0, 0); }
+    to { opacity: 0; transform: translate3d(28px, 0, 0); }
+  }
+  @keyframes nikki-exit-left {
+    from { opacity: 1; transform: translate3d(0, 0, 0); }
+    to { opacity: 0; transform: translate3d(-28px, 0, 0); }
+  }
+
+  #root.presence-entering-right { animation: nikki-enter-right 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  #root.presence-entering-left { animation: nikki-enter-left 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  #root.presence-exiting-right { animation: nikki-exit-right 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+  #root.presence-exiting-left { animation: nikki-exit-left 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+
   .row {
     display: flex;
     align-items: flex-end;
@@ -497,6 +519,7 @@
 
   // Manual dragging (no -webkit-app-region so buttons and clicks stay 100% responsive)
   let isDragging = false;
+  let activePointerId = null;
   let dragMoved = false;
   let startX = 0;
   let startY = 0;
@@ -505,20 +528,35 @@
   let pendingDx = 0;
   let pendingDy = 0;
   let rafId = null;
+  let throttleTimer = null;
+  let lastFlushAt = 0;
+
+  function flushMove() {
+    rafId = null;
+    if (!pendingDx && !pendingDy) return;
+    const mx = pendingDx;
+    const my = pendingDy;
+    pendingDx = pendingDy = 0;
+    lastFlushAt = performance.now();
+    desktop?.moveFloatingWindow?.(mx, my);
+  }
 
   avatar.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isDragging) return;
     isDragging = true;
+    activePointerId = e.pointerId;
     dragMoved = false;
     startX = lastX = e.screenX;
     startY = lastY = e.screenY;
     pendingDx = pendingDy = 0;
+    lastFlushAt = 0;
     desktop?.beginFloatingMove?.(e.screenX, e.screenY);
     try { avatar.setPointerCapture(e.pointerId); } catch (_) {}
   });
 
-  avatar.addEventListener("pointermove", (e) => {
+  function handlePointerMove(e) {
     if (!isDragging) return;
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
     if (!dragMoved && Math.hypot(e.screenX - startX, e.screenY - startY) < 4) return;
     dragMoved = true;
     const dx = e.screenX - lastX;
@@ -528,46 +566,68 @@
       lastY = e.screenY;
       pendingDx += dx;
       pendingDy += dy;
-      if (rafId === null) {
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          const mx = pendingDx;
-          const my = pendingDy;
-          pendingDx = pendingDy = 0;
-          desktop?.moveFloatingWindow?.(mx, my);
-        });
+      if (rafId === null && throttleTimer === null) {
+        const now = performance.now();
+        if (now - lastFlushAt >= 16) {
+          rafId = requestAnimationFrame(flushMove);
+        } else {
+          throttleTimer = setTimeout(() => {
+            throttleTimer = null;
+            if (isDragging && rafId === null) {
+              rafId = requestAnimationFrame(flushMove);
+            }
+          }, Math.max(0, 16 - (now - lastFlushAt)));
+        }
       }
     }
-  });
+  }
 
   function endDrag(e) {
     if (!isDragging) return;
+    if (e && typeof e.pointerId === "number" && activePointerId !== null && e.pointerId !== activePointerId) {
+      return;
+    }
+    const releasedId = activePointerId;
     isDragging = false;
+    activePointerId = null;
+    if (throttleTimer !== null) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
-      if (pendingDx || pendingDy) {
-        desktop?.moveFloatingWindow?.(pendingDx, pendingDy);
-      }
+    }
+    if (pendingDx || pendingDy) {
+      desktop?.moveFloatingWindow?.(pendingDx, pendingDy);
       pendingDx = pendingDy = 0;
     }
     desktop?.finishFloatingMove?.();
-    try { avatar.releasePointerCapture(e.pointerId); } catch (_) {}
-    setTimeout(() => { dragMoved = false; }, 0);
+    if (releasedId !== null) {
+      try { avatar.releasePointerCapture(releasedId); } catch (_) {}
+    }
+    if (dragMoved) {
+      setTimeout(() => { dragMoved = false; }, 0);
+    }
   }
 
-  avatar.addEventListener("pointerup", endDrag);
-  avatar.addEventListener("pointercancel", endDrag);
+  avatar.addEventListener("lostpointercapture", endDrag);
+  window.addEventListener("pointermove", handlePointerMove);
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  window.addEventListener("blur", endDrag);
 
   avatar.addEventListener("mouseenter", () => {
     isHovered = true;
     updatePose();
+    desktop?.setFloatingInteracting?.(true);
   });
 
   avatar.addEventListener("mouseleave", () => {
     if (!isDragging) {
       isHovered = false;
       updatePose();
+      desktop?.setFloatingInteracting?.(false);
     }
   });
 
@@ -643,10 +703,30 @@
   document.getElementById("btn-snooze-25").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("snooze", 25); });
   document.getElementById("btn-dismiss").addEventListener("click", (e) => { e.stopPropagation(); void runBubbleAction("dismiss"); });
 
+  function applyPresenceClass(state, edge) {
+    const side = edge === "left" ? "left" : "right";
+    root.classList.remove(
+      "presence-entering-left",
+      "presence-entering-right",
+      "presence-exiting-left",
+      "presence-exiting-right"
+    );
+    if (state === "ENTERING") {
+      void root.offsetWidth;
+      root.classList.add(`presence-entering-${side}`);
+    } else if (state === "EXITING") {
+      void root.offsetWidth;
+      root.classList.add(`presence-exiting-${side}`);
+    }
+  }
+
   // Main-process IPC listeners
   if (desktop) {
     desktop.onFloatingNudge?.((incoming) => {
       if (incoming && incoming.message) showBubble(incoming);
+    });
+    desktop.onFloatingPresence?.((payload) => {
+      if (payload && payload.state) applyPresenceClass(payload.state, payload.edge);
     });
     desktop.onFloatingState?.((state) => {
       if (state && (state.paused || state.dnd || !state.visible)) {

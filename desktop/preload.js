@@ -208,6 +208,18 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     return () => ipcRenderer.removeListener("companion:floating-state", handler);
   },
 
+  /** Listen for autonomous presence transitions (IDLE_HIDDEN, ENTERING, VISIBLE, INTERACTING, EXITING, SNOOZED, DND). */
+  onFloatingPresence: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("companion:floating-presence", handler);
+    return () => ipcRenderer.removeListener("companion:floating-presence", handler);
+  },
+
+  /** Report whether the user is actively interacting with Nikki so auto-hide pauses. */
+  setFloatingInteracting: (active) => {
+    ipcRenderer.send("companion:floating-interacting", Boolean(active));
+  },
+
   /**
    * Listen for local powerMonitor long-session triggers (opt-in, off by default).
    * @param {(payload: { activeMinutes: number }) => void} callback

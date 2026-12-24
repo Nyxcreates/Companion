@@ -42,6 +42,7 @@ const { SessionWatcher } = require("./session");
 const { FloatingManager } = require("./floating");
 const { FullscreenDetector } = require("./fullscreen");
 const { LocalSessionMonitor } = require("./sessionMonitor");
+const { ActivityMonitor } = require("./activityMonitor");
 
 // Packaged builds do not have a console. Keep a small diagnostic log in userData.
 const fs = require("fs");
@@ -64,9 +65,16 @@ function log(level, ...args) {
 console.log = (...args) => log("INFO", ...args);
 console.warn = (...args) => log("WARN", ...args);
 console.error = (...args) => log("ERROR", ...args);
+const QUIET_IPC_CHANNELS = new Set([
+  "companion:floating-move",
+  "companion:floating-content-size",
+  "companion:floating-interacting",
+]);
 const rawIpcOn = ipcMain.on.bind(ipcMain);
 ipcMain.on = (channel, listener) => rawIpcOn(channel, (event, ...args) => {
-  log("IPC", channel);
+  if (!QUIET_IPC_CHANNELS.has(channel)) {
+    log("IPC", channel);
+  }
   return listener(event, ...args);
 });
 const rawIpcHandle = ipcMain.handle.bind(ipcMain);
@@ -141,6 +149,8 @@ let floatingManager = null;
 
 /** @type {FullscreenDetector | null} */
 let fullscreenDetector = null;
+/** @type {ActivityMonitor | null} */
+let activityMonitor = null;
 
 /** @type {LocalSessionMonitor | null} */
 let localSessionMonitor = null;
@@ -151,7 +161,10 @@ let desktopPollRetryAfterFlight = false;
 let desktopNotificationStore = null;
 let lastDesktopPollErrorAt = 0;
 let lastDesktopEvaluateAt = 0;
+let lastTokenRefreshRequestAt = 0;
+const DESKTOP_POLL_INTERVAL_MS = 30_000;
 const DESKTOP_EVALUATE_INTERVAL_MS = 3 * 60_000;
+const STALE_CONTEXTUAL_MAX_AGE_MS = 2 * 60 * 60_000;
 
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
 let isQuitting = false;
@@ -320,7 +333,25 @@ function showDesktopNotification(item) {
     else if (actionIndex === 1) void performDesktopNotificationAction(item, "snooze");
     else if (actionIndex === 2) openDesktopNotification(item);
   });
-  try { toast.show(); log("NOTIFICATION", "show() called"); }
+  try {
+    const windowsSubmittedAt = new Date().toISOString();
+    toast.show();
+    const createdMs = item.createdAt ? Date.parse(item.createdAt) : NaN;
+    const scheduledMs = item.scheduledFor ? Date.parse(item.scheduledFor) : NaN;
+    const submittedMs = Date.parse(windowsSubmittedAt);
+    log("NOTIFICATION_TRACE", {
+      id: item.notificationId || item.id || null,
+      kind: item.kind,
+      scheduledFor: item.scheduledFor || null,
+      createdAt: item.createdAt || null,
+      schedulerExecutedAt: item.schedulerExecutedAt || null,
+      desktopRetrievedAt: item.desktopRetrievedAt || null,
+      windowsSubmittedAt,
+      latencyFromCreatedMs: Number.isFinite(createdMs) ? submittedMs - createdMs : null,
+      latencyFromScheduledMs: Number.isFinite(scheduledMs) ? submittedMs - scheduledMs : null,
+    });
+    log("NOTIFICATION", "show() called");
+  }
   catch (error) { log("NOTIFICATION", "show() threw", error); showNotificationWarning("Windows could not show this notification. Check Windows Settings → System → Notifications."); }
 }
 
@@ -338,11 +369,19 @@ function showTestNativeNotification() {
 }
 
 async function pollDesktopNotifications() {
-  if (!desktopIdToken || desktopPollInFlight || !Notification.isSupported()) return;
+  if (!Notification.isSupported() || desktopPollInFlight) return;
+  if (!desktopIdToken) {
+    if (Date.now() - lastTokenRefreshRequestAt >= 60_000) {
+      lastTokenRefreshRequestAt = Date.now();
+      requestDesktopAuthTokenRefresh();
+    }
+    return;
+  }
   if (nikkiPaused || floatingManager?.paused || floatingManager?.dnd) return;
   desktopPollInFlight = true;
   try {
     const response = await desktopApiRequest("/api/nikki/pending", { method: "GET" });
+    const desktopRetrievedAt = new Date().toISOString();
     if (response.status === 401) {
       console.warn("[Desktop Notifications] Pending request rejected; retrying after Firebase token refresh.");
       return;
@@ -354,8 +393,14 @@ async function pollDesktopNotifications() {
     // If no pre-queued notification is pending, periodically evaluate live timetable/tasks/goals.
     if (!item?.stableKey && Date.now() - lastDesktopEvaluateAt >= DESKTOP_EVALUATE_INTERVAL_MS) {
       lastDesktopEvaluateAt = Date.now();
-      const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
-      const evalRes = await desktopApiRequest(`/api/nikki/nudge?evaluate=1&timezone=${tz}`, { method: "GET" });
+      const params = new URLSearchParams({ evaluate: "1", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+      const actCtx = activityMonitor && activityMonitor.enabled ? activityMonitor.getContext() : null;
+      if (actCtx) {
+        params.set("activityCategory", actCtx.category);
+        params.set("activityMinutes", String(actCtx.durationMinutes));
+        params.set("idleSeconds", String(actCtx.idleSeconds));
+      }
+      const evalRes = await desktopApiRequest(`/api/nikki/nudge?${params.toString()}`, { method: "GET" });
       if (evalRes.ok) {
         const evalJson = await evalRes.json().catch(() => ({}));
         const ev = evalJson?.data;
@@ -371,12 +416,33 @@ async function pollDesktopNotifications() {
             doneToken: ev.metadata?.doneToken,
             snoozeToken: ev.metadata?.snoozeToken,
             metadata: ev.metadata || {},
+            scheduledFor: ev.createdAt || desktopRetrievedAt,
+            createdAt: ev.createdAt || desktopRetrievedAt,
+            schedulerExecutedAt: desktopRetrievedAt,
           };
         }
       }
     }
 
-    if (!item?.stableKey || !claimDesktopNotificationKey(String(item.stableKey))) return;
+    if (!item?.stableKey) return;
+    item.desktopRetrievedAt = desktopRetrievedAt;
+
+    // Client-side defense in depth: skip stale contextual reminders (>2h old) so
+    // yesterday's bedtime/sleep reminder never pops up the next afternoon.
+    const refIso = item.scheduledFor || item.createdAt;
+    const isTaskReminder =
+      item.category === "task_deadline" ||
+      item.category === "task_reminder" ||
+      item.category === "upcoming_deadline";
+    if (!isTaskReminder && refIso) {
+      const ageMs = Date.now() - Date.parse(refIso);
+      if (Number.isFinite(ageMs) && ageMs > STALE_CONTEXTUAL_MAX_AGE_MS) {
+        log("NOTIFICATION_TRACE", { skippedStale: true, id: item.notificationId || item.id, kind: item.kind, refIso, ageMs });
+        return;
+      }
+    }
+
+    if (!claimDesktopNotificationKey(String(item.stableKey))) return;
 
     const nudge = {
       id: item.id,
@@ -393,9 +459,8 @@ async function pollDesktopNotifications() {
         notificationId: item.notificationId,
       },
     };
-    if (floatingManager?.window && !floatingManager.window.isDestroyed()) {
-      floatingManager.window.webContents.send("companion:floating-nudge", nudge);
-      if (nikkiVisible && !floatingManager.paused && !floatingManager.dnd) floatingManager.showNudge(nudge);
+    if (floatingManager) {
+      floatingManager.showNudge(nudge);
     }
     showDesktopNotification(item);
   } catch (error) {
@@ -415,8 +480,21 @@ async function pollDesktopNotifications() {
 
 function startDesktopNotificationPolling() {
   if (desktopPollTimer) clearInterval(desktopPollTimer);
-  desktopPollTimer = setInterval(() => void pollDesktopNotifications(), 60_000);
+  desktopPollTimer = setInterval(() => void pollDesktopNotifications(), DESKTOP_POLL_INTERVAL_MS);
   desktopPollTimer.unref?.();
+  if (powerMonitor && typeof powerMonitor.on === "function") {
+    const onWakeOrUnlock = (reason) => {
+      log("POWER", `system ${reason}; refreshing token and reconciling pending notifications`);
+      requestDesktopAuthTokenRefresh();
+      const wakeTimer = setTimeout(() => {
+        if (desktopPollInFlight) desktopPollRetryAfterFlight = true;
+        else void pollDesktopNotifications();
+      }, 3000);
+      wakeTimer.unref?.();
+    };
+    powerMonitor.on("resume", () => onWakeOrUnlock("resume"));
+    powerMonitor.on("unlock-screen", () => onWakeOrUnlock("unlock-screen"));
+  }
   void pollDesktopNotifications();
 }
 
@@ -541,8 +619,13 @@ app.whenReady().then(async () => {
   floatingManager = new FloatingManager({
     baseUrl: COMPANION_URL,
     fullscreenDetector,
+    autonomousPresence: true,
     onStateChange: () => {
       if (trayManager) trayManager.updateMenu();
+    },
+    onDndExpired: () => {
+      log("DND", "Do Not Disturb expired; re-evaluating relevant reminders.");
+      if (!desktopPollInFlight) void pollDesktopNotifications();
     },
   });
   nikkiVisible = floatingManager.visible;
@@ -551,6 +634,18 @@ app.whenReady().then(async () => {
   if (focusNikkiAfterStartup) {
     focusNikkiAfterStartup = false;
     bringNikkiToFront();
+  }
+
+  // Set up opt-in privacy-preserving foreground activity monitor (OFF by default).
+  activityMonitor = new ActivityMonitor({
+    enabled: Boolean(floatingManager.store.get("activityAwarenessEnabled", false)),
+    getIdleSecondsFn: () =>
+      typeof powerMonitor?.getSystemIdleTime === "function"
+        ? powerMonitor.getSystemIdleTime()
+        : 0,
+  });
+  if (activityMonitor.enabled) {
+    activityMonitor.start();
   }
 
   // Set up system tray
@@ -563,7 +658,22 @@ app.whenReady().then(async () => {
     onPause: () => pauseNikki(),
     onResume: () => resumeNikki(),
     onToggleDnd: () => toggleDnd(),
+    onSetDndDuration: (opts) => {
+      if (!floatingManager) return;
+      floatingManager.setDndFor(opts || {});
+      log("DND", "setDndFor", opts);
+      if (trayManager) trayManager.updateMenu();
+    },
     onToggleAllowFullscreen: () => toggleAllowFullscreen(),
+    onToggleActivityAwareness: () => {
+      if (!activityMonitor || !floatingManager) return;
+      const next = !activityMonitor.enabled;
+      activityMonitor.setEnabled(next);
+      floatingManager.store.set("activityAwarenessEnabled", next);
+      log("PRIVACY", `Activity awareness -> ${next}`);
+      if (trayManager) trayManager.updateMenu();
+    },
+    getActivityAwareness: () => Boolean(activityMonitor?.enabled),
     onToggleAutoLaunch: () => toggleAutoLaunch(),
     onSendTestNotification: () => showTestNativeNotification(),
     onOpenLogFile: () => {
@@ -658,6 +768,18 @@ app.on("before-quit", () => {
 // Ensure the app does NOT block Windows shutdown.
 // The 'will-quit' event fires after all windows are closed.
 app.on("will-quit", () => {
+  if (desktopPollTimer) {
+    clearInterval(desktopPollTimer);
+    desktopPollTimer = null;
+  }
+  if (fullscreenDetector) {
+    fullscreenDetector.stop();
+    fullscreenDetector = null;
+  }
+  if (activityMonitor) {
+    activityMonitor.stop();
+    activityMonitor = null;
+  }
   if (trayManager) {
     trayManager.destroy();
     trayManager = null;
@@ -705,6 +827,18 @@ function showWindow() {
 function exitApp() {
   console.log("[Main] exitApp()");
   isQuitting = true;
+  if (desktopPollTimer) {
+    clearInterval(desktopPollTimer);
+    desktopPollTimer = null;
+  }
+  if (fullscreenDetector) {
+    fullscreenDetector.stop();
+    fullscreenDetector = null;
+  }
+  if (activityMonitor) {
+    activityMonitor.stop();
+    activityMonitor = null;
+  }
   if (localSessionMonitor) {
     localSessionMonitor.stop();
     localSessionMonitor = null;
@@ -944,6 +1078,9 @@ function registerIPC() {
   ipcMain.on("companion:floating-move-end", () => {
     floatingManager?.finishMove();
   });
+  ipcMain.on("companion:floating-interacting", (_event, active) => {
+    floatingManager?.setInteracting?.(Boolean(active));
+  });
   ipcMain.on("companion:floating-content-size", (_event, size) => {
     if (typeof size?.width === "number" && typeof size?.height === "number") {
       floatingManager?.setContentSize(size.width, size.height);
@@ -1107,6 +1244,8 @@ function registerIPC() {
     }
 
     if (action === "snooze") {
+      const allowedSnooze = [10, 25, 30, 60];
+      const snoozeMins = allowedSnooze.includes(Number(minutes)) ? Number(minutes) : 10;
       if (nudge) {
         const res = await desktopApiRequest("/api/nikki/nudge/action", {
           method: "POST",
@@ -1116,7 +1255,7 @@ function registerIPC() {
             nudgeId: nudge.id || undefined,
             trigger: nudge.trigger || "general_checkin",
             metadata: meta,
-            minutes,
+            minutes: snoozeMins,
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
           }),
         });
@@ -1124,6 +1263,75 @@ function registerIPC() {
         const key = (typeof meta.idempotencyKey === "string" && meta.idempotencyKey) || nudge.id;
         if (key) releaseDesktopNotificationKey(String(key));
       }
+      floatingManager?.snoozeFor?.(snoozeMins);
+      return { ok: true };
+    }
+
+    if (action === "done") {
+      if (nudge) {
+        const res = await desktopApiRequest("/api/nikki/nudge/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "done",
+            nudgeId: nudge.id || undefined,
+            trigger: nudge.trigger || "general_checkin",
+            metadata: meta,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          }),
+        });
+        if (!res.ok) return { ok: false, error: `Mark done failed (HTTP ${res.status})` };
+      }
+      floatingManager?.dismissAutonomous?.();
+      return { ok: true };
+    }
+
+    if (action === "continue_tomorrow") {
+      let conversationId = typeof meta.conversationId === "string" ? meta.conversationId : undefined;
+      if (!conversationId && nudge) {
+        try {
+          const res = await desktopApiRequest("/api/nikki/nudge/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "talk",
+              nudgeId: nudge.id || undefined,
+              trigger: nudge.trigger || "task_unfinished",
+              message: nudge.message
+                ? `Continue tomorrow? Please suggest rescheduling before changing my timetable. Context: ${nudge.message}`
+                : "Please suggest moving this unfinished task to tomorrow and confirm with me before editing my timetable.",
+              metadata: { ...meta, intent: "continue_tomorrow" },
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+            }),
+          });
+          if (res.ok) {
+            const json = await res.json().catch(() => ({}));
+            if (json?.data?.conversationId) conversationId = json.data.conversationId;
+          }
+        } catch (error) {
+          log("WARN", "Floating continue_tomorrow action failed", error);
+        }
+      }
+      floatingManager?.dismissAutonomous?.();
+      return openMainRoute(
+        conversationId
+          ? `/dashboard?conversationId=${encodeURIComponent(conversationId)}`
+          : "/dashboard"
+      );
+    }
+
+    if (action === "replan") {
+      floatingManager?.dismissAutonomous?.();
+      return openMainRoute("/plan?tab=schedule");
+    }
+
+    if (action === "dnd") {
+      const dndMinutes = typeof payload?.dndMinutes === "number" ? payload.dndMinutes : undefined;
+      const dndMode = typeof payload?.dndMode === "string" ? payload.dndMode : undefined;
+      floatingManager?.setDndFor?.({
+        minutes: dndMinutes,
+        mode: dndMode,
+      });
       return { ok: true };
     }
 
@@ -1141,6 +1349,7 @@ function registerIPC() {
           }),
         }).catch(() => {});
       }
+      floatingManager?.dismissAutonomous?.();
       return { ok: true };
     }
 
