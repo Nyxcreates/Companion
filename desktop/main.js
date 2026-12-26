@@ -44,6 +44,7 @@ const { FullscreenDetector } = require("./fullscreen");
 const { LocalSessionMonitor } = require("./sessionMonitor");
 const { ActivityMonitor } = require("./activityMonitor");
 const { PersonalityEngine } = require("./personalityEngine");
+const { CharacterRegistry } = require("./characterRegistry");
 
 // Packaged builds do not have a console. Keep a small diagnostic log in userData.
 const fs = require("fs");
@@ -164,6 +165,8 @@ let fullscreenDetector = null;
 let activityMonitor = null;
 /** @type {PersonalityEngine | null} */
 let personalityEngine = null;
+/** @type {CharacterRegistry | null} */
+let characterRegistry = null;
 
 /** @type {LocalSessionMonitor | null} */
 let localSessionMonitor = null;
@@ -764,6 +767,21 @@ app.whenReady().then(async () => {
   // Independent personality & behaviour layer (Phase 2) — shares existing store.
   personalityEngine = new PersonalityEngine({ store: floatingManager.store });
 
+  // Modular sanitized SVG character registry (female.svg default, Male.svg selectable)
+  characterRegistry = new CharacterRegistry({ store: floatingManager.store });
+  if (floatingManager.window && !floatingManager.window.isDestroyed()) {
+    floatingManager.window.webContents.on("did-finish-load", () => {
+      try {
+        const asset = characterRegistry?.loadCharacter();
+        if (asset && floatingManager?.window && !floatingManager.window.isDestroyed()) {
+          floatingManager.window.webContents.send("companion:character-asset", asset);
+        }
+      } catch (err) {
+        log("ERROR", "Failed to load character SVG", err);
+      }
+    });
+  }
+
   // Set up system tray
   desktopNotificationStore = createDesktopNotificationStore();
   trayManager = new TrayManager({
@@ -790,6 +808,19 @@ app.whenReady().then(async () => {
       if (trayManager) trayManager.updateMenu();
     },
     getActivityAwareness: () => Boolean(activityMonitor?.enabled),
+    getCharacters: () => (characterRegistry ? characterRegistry.listCharacters() : []),
+    onSelectCharacter: (id) => {
+      if (!characterRegistry) return;
+      try {
+        const asset = characterRegistry.selectCharacter(id);
+        if (asset && floatingManager?.window && !floatingManager.window.isDestroyed()) {
+          floatingManager.window.webContents.send("companion:character-asset", asset);
+        }
+        if (trayManager) trayManager.updateMenu();
+      } catch (err) {
+        log("ERROR", "Failed to switch character SVG", err);
+      }
+    },
     onToggleAutoLaunch: () => toggleAutoLaunch(),
     onSendTestNotification: () => showTestNativeNotification(),
     onOpenLogFile: () => {
@@ -1158,6 +1189,15 @@ function registerIPC() {
 
   // Handle synchronous check for desktop mode.
   ipcMain.handle("companion:is-desktop", () => true);
+
+  ipcMain.handle("companion:get-character-asset", () => {
+    try {
+      return characterRegistry ? characterRegistry.loadCharacter() : null;
+    } catch (err) {
+      log("ERROR", "companion:get-character-asset failed", err);
+      return null;
+    }
+  });
 
   ipcMain.handle("companion:check-backend-health", async (event) => {
     const trustedSender =

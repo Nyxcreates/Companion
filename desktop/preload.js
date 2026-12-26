@@ -232,6 +232,16 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     return () => ipcRenderer.removeListener("companion:character-state", handler);
   },
 
+  /** Receive sanitized character SVG asset updates when switching characters. */
+  onCharacterAsset: (callback) => {
+    const handler = (_event, asset) => callback(asset);
+    ipcRenderer.on("companion:character-asset", handler);
+    return () => ipcRenderer.removeListener("companion:character-asset", handler);
+  },
+
+  /** Fetch the currently selected sanitized character SVG asset from main process. */
+  requestCharacterAsset: () => ipcRenderer.invoke("companion:get-character-asset"),
+
   /**
    * Listen for local powerMonitor long-session triggers (opt-in, off by default).
    * @param {(payload: { activeMinutes: number }) => void} callback

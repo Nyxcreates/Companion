@@ -184,6 +184,22 @@ class TrayManager {
             },
           ]
         : []),
+      ...(this.callbacks.getCharacters && this.callbacks.onSelectCharacter
+        ? [
+            {
+              label: "Character",
+              submenu: this.callbacks.getCharacters().map((ch) => ({
+                label: ch.label,
+                type: "radio",
+                checked: Boolean(ch.selected),
+                click: () => {
+                  console.log(`[Tray] Selected character: ${ch.id}`);
+                  this.callbacks.onSelectCharacter(ch.id);
+                },
+              })),
+            },
+          ]
+        : []),
       {
         label: "Launch at login",
         type: "checkbox",

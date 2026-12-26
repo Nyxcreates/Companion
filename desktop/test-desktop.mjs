@@ -958,6 +958,25 @@ test("FloatingManager loads local floating.html and blocks remote navigation", (
   assert(openBraces === closeBraces, `floating.html <style> braces must be balanced (${openBraces} { vs ${closeBraces} })`);
 });
 
+test("CharacterSanitizer and CharacterRegistry load female.svg and Male.svg safely", () => {
+  const { sanitizeSvg } = require("./characterSanitizer");
+  const { CharacterRegistry } = require("./characterRegistry");
+
+  // Strips scripts, foreignObject, and inline event handlers, while keeping PNG data URIs
+  const dirty = '<svg onload="alert(1)"><script>evil()</script><foreignObject>bad</foreignObject><image xlink:href="data:image/png;base64,AAAA" /><a xlink:href="javascript:alert(2)">x</a></svg>';
+  const cleaned = sanitizeSvg(dirty);
+  assert(!cleaned.includes("<script") && !cleaned.includes("foreignObject") && !cleaned.includes("onload=") && !cleaned.includes("javascript:"), "Sanitizer must strip dangerous SVG constructs");
+  assert(cleaned.includes("data:image/png;base64,AAAA"), "Sanitizer must preserve safe raster PNG data URIs");
+
+  const reg = new CharacterRegistry();
+  assert(reg.getSelectedId() === "female", "female.svg should be default");
+  const female = reg.loadCharacter("female");
+  assert(female.svg.includes("<svg") && !female.svg.includes("<script"), "female.svg should load cleanly");
+  const male = reg.selectCharacter("male");
+  assert(male && male.id === "male" && male.svg.includes("<svg") && !male.svg.includes("<script"), "Male.svg should be selectable and clean");
+  assert(reg.listCharacters().length === 2, "Both characters must be listed");
+});
+
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {
   const floating = require("fs").readFileSync(join(__dirname, "floating.js"), "utf8");
   const page = require("fs").readFileSync(join(__dirname, "..", "src", "app", "desktop", "floating", "page.tsx"), "utf8");

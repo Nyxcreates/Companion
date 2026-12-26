@@ -259,17 +259,17 @@
     border-color: rgba(196, 181, 253, 0.3);
   }
 
-  /* Circular animated Nikki avatar */
+  /* Floating character container (preserves original SVG proportions) */
   #avatar {
     position: relative;
-    width: 92px;
-    height: 92px;
+    width: 96px;
+    height: 150px;
     flex-shrink: 0;
     cursor: grab;
     display: flex;
     align-items: center;
     justify-content: center;
-    filter: drop-shadow(0 6px 16px rgba(124, 92, 255, 0.38));
+    filter: drop-shadow(0 8px 18px rgba(124, 92, 255, 0.28));
     touch-action: none;
   }
 
@@ -279,19 +279,70 @@
 
   .aura {
     position: absolute;
-    inset: 4px;
+    inset: 14px 6px 8px;
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(167, 139, 250, 0.52) 0%, rgba(103, 232, 249, 0.16) 48%, transparent 72%);
+    background: radial-gradient(circle, rgba(167, 139, 250, 0.34) 0%, rgba(103, 232, 249, 0.1) 52%, transparent 74%);
     pointer-events: none;
+    transition: background 240ms ease, opacity 240ms ease;
+    animation: nikki-aura-breathe 4.4s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="happy"] .aura,
+  #avatar[data-pose="celebrate"] .aura {
+    background: radial-gradient(circle, rgba(196, 181, 253, 0.5) 0%, rgba(167, 139, 250, 0.2) 55%, transparent 76%);
+  }
+
+  #avatar[data-pose="concerned"] .aura,
+  #avatar[data-pose="annoyed"] .aura {
+    background: radial-gradient(circle, rgba(244, 114, 182, 0.28) 0%, rgba(167, 139, 250, 0.14) 55%, transparent 76%);
+  }
+
+  #avatar[data-pose="sleepy"] .aura {
+    opacity: 0.55;
+  }
+
+  .sleep-badge {
+    display: none;
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgba(233, 213, 255, 0.92);
+    background: rgba(30, 27, 46, 0.72);
+    border: 1px solid rgba(196, 181, 253, 0.28);
+    pointer-events: none;
+  }
+
+  #avatar[data-pose="sleepy"] .sleep-badge {
+    display: inline-block;
   }
 
   #nikki-body {
     position: relative;
     width: 100%;
     height: 100%;
-    transform-origin: center center;
-    animation: nikki-float 3.2s ease-in-out infinite;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform-origin: center bottom;
+    animation: nikki-float 3.6s ease-in-out infinite;
     pointer-events: none;
+  }
+
+  #nikki-body svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+
+  @keyframes nikki-aura-breathe {
+    0%, 100% { transform: scale(0.96); opacity: 0.85; }
+    50% { transform: scale(1.04); opacity: 1; }
   }
 
   #avatar[data-pose="speaking"] #nikki-body {
@@ -473,54 +524,8 @@
 
       <div id="avatar" data-pose="idle" title="Click Nikki for actions • Drag to move" role="button" aria-label="Floating Nikki">
         <div class="aura"></div>
-        <div id="nikki-body">
-          <svg viewBox="0 0 100 100" width="92" height="92" aria-hidden="true">
-            <circle cx="50" cy="50" r="42" fill="#a78bfa" opacity="0.9" />
-            <circle cx="50" cy="50" r="42" fill="none" stroke="#67e8f9" stroke-width="1.8" opacity="0.55" />
-
-            <g id="face-group">
-              <!-- Default / idle / wave / speaking / curious -->
-              <g class="pose-part face-default">
-                <g id="eyes">
-                  <circle cx="38" cy="46" r="4.2" fill="#0f172a" />
-                  <circle cx="39.5" cy="44.5" r="1.2" fill="#ffffff" />
-                  <circle cx="62" cy="46" r="4.2" fill="#0f172a" />
-                  <circle cx="63.5" cy="44.5" r="1.2" fill="#ffffff" />
-                </g>
-                <path d="M40 60 Q50 68 60 60" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
-              </g>
-
-              <!-- Happy / celebrate -->
-              <g class="pose-part face-happy">
-                <path d="M34 48 Q38 43 42 48" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
-                <path d="M58 48 Q62 43 66 48" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
-                <path d="M38 58 Q50 70 62 58" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" fill="none" />
-              </g>
-
-              <!-- Sleepy -->
-              <g class="pose-part face-sleepy">
-                <path d="M34 48 Q38 52 42 48" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" />
-                <path d="M58 48 Q62 52 66 48" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" />
-                <path d="M44 61 Q50 63 56 61" stroke="#0f172a" stroke-width="2" stroke-linecap="round" fill="none" />
-                <text x="72" y="28" fill="#67e8f9" font-size="9" font-family="monospace" font-weight="bold">zZ</text>
-              </g>
-
-              <!-- Concerned -->
-              <g class="pose-part face-concerned">
-                <circle cx="38" cy="46" r="4" fill="#0f172a" />
-                <circle cx="62" cy="46" r="4" fill="#0f172a" />
-                <path d="M34 39 Q38 42 42 40" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" fill="none" />
-                <path d="M58 40 Q62 42 66 39" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" fill="none" />
-                <path d="M42 62 Q50 57 58 62" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round" fill="none" />
-              </g>
-            </g>
-
-            <!-- Wave arm -->
-            <path id="wave-arm" class="pose-part" d="M74 58 Q86 52 88 34" stroke="#0f172a" stroke-width="3" stroke-linecap="round" fill="none" />
-            <!-- Think hand -->
-            <path id="think-hand" class="pose-part" d="M62 60 Q72 52 70 40" stroke="#0f172a" stroke-width="3" stroke-linecap="round" fill="none" />
-          </svg>
-        </div>
+        <span class="sleep-badge" aria-hidden="true">zZ</span>
+        <div id="nikki-body"></div>
       </div>
     </div>
   </div>
@@ -543,8 +548,21 @@
   let isActing = false;
   let collapseTimer = null;
 
-  // Replaceable character renderer interface: swap the SVG asset in #nikki-body without touching logic.
+  // Replaceable character renderer interface: injects sanitized SVG markup
+  // and preserves original aspect ratio without modifying behaviour logic.
   const CharacterRenderer = {
+    setSvg(svgMarkup) {
+      if (!nikkiBody || typeof svgMarkup !== "string" || !svgMarkup.trim()) return;
+      nikkiBody.innerHTML = svgMarkup;
+      const svgEl = nikkiBody.querySelector("svg");
+      if (svgEl) {
+        svgEl.removeAttribute("width");
+        svgEl.removeAttribute("height");
+        svgEl.setAttribute("preserveAspectRatio", "xMidYMid meet");
+        svgEl.setAttribute("aria-hidden", "true");
+      }
+      syncSize();
+    },
     setAnimation(anim, facing) {
       if (!nikkiBody) return;
       const allClasses = [
@@ -956,6 +974,14 @@
 
   // Main-process IPC listeners
   if (desktop) {
+    desktop.onCharacterAsset?.((asset) => {
+      if (asset && asset.svg) CharacterRenderer.setSvg(asset.svg);
+    });
+    if (typeof desktop.requestCharacterAsset === "function") {
+      void desktop.requestCharacterAsset().then((asset) => {
+        if (asset && asset.svg) CharacterRenderer.setSvg(asset.svg);
+      }).catch(() => {});
+    }
     desktop.onCharacterState?.((payload) => {
       if (!payload) return;
       CharacterRenderer.setAnimation(payload.anim, payload.facing);

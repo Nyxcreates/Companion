@@ -33,9 +33,12 @@
       "build/**/*",
       "icons/**/*",
       "package.json",
+      "assets/**/*",
       "activityMonitor.js",
       "movementEngine.js",
-      "personalityEngine.js"
+      "personalityEngine.js",
+      "characterSanitizer.js",
+      "characterRegistry.js"
     ],
     "win": {
       "target": [
