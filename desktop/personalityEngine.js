@@ -36,6 +36,34 @@ const STATE_EXPRESSIONS = Object.freeze({
 const DEFAULT_MAX_FOLLOW_UPS = 3;
 const DEFAULT_COOLDOWN_MS = 25 * 60_000;
 const DEFAULT_STOP_SPACE_MS = 60 * 60_000;
+const ANSWERED_TOPIC_TTL_MS = 6 * 60 * 60_000;
+const MAX_RECENT_MESSAGES = 12;
+const MAX_RECENT_TOPICS = 8;
+
+const DIALOGUE_POOLS = Object.freeze({
+  late_night: [
+    "Psst... the sun is practically awake. What's keeping you up?",
+    "Hey night owl — still up, or did you just wake up?",
+    "Up late tonight? Anything fun, or is sleep refusing to cooperate?",
+  ],
+  no_timetable: [
+    "We haven't planned today yet. What's the one thing you'd like to get done?",
+    "Blank canvas today — want to sketch a light plan together?",
+    "Whenever you're ready, tell me one thing that would make today feel good.",
+  ],
+  meal_check: [
+    "Quick check — have you eaten something decent yet?",
+    "Pause for a sec: water or a snack anytime soon?",
+    "Fuel check! Did you manage to grab a meal yet?",
+  ],
+  general_checkin: [
+    { state: PERSONALITY_STATES.CURIOUS, topic: "checkin_doing", msg: "Hey! What are you up to right now?" },
+    { state: PERSONALITY_STATES.HAPPY, topic: "checkin_feeling", msg: "How are you feeling so far today?" },
+    { state: PERSONALITY_STATES.CURIOUS, topic: "checkin_help", msg: "Need a tiny nudge, or are you cruising along?" },
+    { state: PERSONALITY_STATES.CALM, topic: "checkin_breathe", msg: "Just peeking in — hope your day is being kind to you." },
+    { state: PERSONALITY_STATES.HAPPY, topic: "checkin_win", msg: "Anything small go well today? I love a good tiny win." },
+  ],
+});
 
 class PersonalityEngine {
   /**
@@ -56,6 +84,9 @@ class PersonalityEngine {
     this.postpones = this._load("postpones", {});
     this.lastTopic = this._load("lastTopic", null);
     this.lastMessage = this._load("lastMessage", null);
+    this.recentMessages = this._load("recentMessages", []);
+    this.recentTopics = this._load("recentTopics", []);
+    this.answeredTopics = this._load("answeredTopics", {});
     this.lastInteractionAt = this._load("lastInteractionAt", 0);
     this.stoppedUntil = this._load("stoppedUntil", 0);
     this.currentState = PERSONALITY_STATES.CALM;
@@ -85,6 +116,14 @@ class PersonalityEngine {
     if (message) {
       this.lastMessage = message;
       this._save("lastMessage", message);
+      if (!Array.isArray(this.recentMessages)) this.recentMessages = [];
+      this.recentMessages = [...this.recentMessages.filter((m) => m !== message), message].slice(-MAX_RECENT_MESSAGES);
+      this._save("recentMessages", this.recentMessages);
+    }
+    if (topic) {
+      if (!Array.isArray(this.recentTopics)) this.recentTopics = [];
+      this.recentTopics = [...this.recentTopics.filter((t) => t !== topic), topic].slice(-MAX_RECENT_TOPICS);
+      this._save("recentTopics", this.recentTopics);
     }
     this.lastInteractionAt = this.nowFn();
     this._save("lastInteractionAt", this.lastInteractionAt);
@@ -94,6 +133,31 @@ class PersonalityEngine {
       message,
       topic: topic || this.lastTopic || "general",
     };
+  }
+
+  hasAnsweredTopic(topicKey) {
+    if (!topicKey || !this.answeredTopics?.[topicKey]) return false;
+    return this.nowFn() - Number(this.answeredTopics[topicKey].at || 0) < ANSWERED_TOPIC_TTL_MS;
+  }
+
+  getPreviousAnswer(topicKey) {
+    if (!this.hasAnsweredTopic(topicKey)) return null;
+    return this.answeredTopics[topicKey]?.answer || null;
+  }
+
+  markTopicAnswered(topicKey, answer) {
+    if (!topicKey) return;
+    if (!this.answeredTopics || typeof this.answeredTopics !== "object") this.answeredTopics = {};
+    this.answeredTopics[topicKey] = { answer: String(answer || "answered"), at: this.nowFn() };
+    this._save("answeredTopics", this.answeredTopics);
+  }
+
+  _pickFreshLine(pool) {
+    if (!Array.isArray(pool) || pool.length === 0) return "";
+    const recent = new Set(Array.isArray(this.recentMessages) ? this.recentMessages : []);
+    const fresh = pool.find((line) => !recent.has(line) && line !== this.lastMessage);
+    if (fresh) return fresh;
+    return pool.find((line) => line !== this.lastMessage) || pool[0];
   }
 
   isRespectingSpace() {
@@ -222,6 +286,42 @@ class PersonalityEngine {
       );
     }
 
+    if (type === "could_not_sleep") {
+      this.markTopicAnswered("late_night", "could_not_sleep");
+      return {
+        ...this._recordState(
+          PERSONALITY_STATES.CONCERNED,
+          "sleep_support",
+          `Ohhh. Is something on your mind, or is sleep just refusing to cooperate?`
+        ),
+        nextTrigger: "sleep_support",
+      };
+    }
+
+    if (type === "movie") {
+      this.markTopicAnswered("late_night", "movie");
+      return {
+        ...this._recordState(
+          PERSONALITY_STATES.HAPPY,
+          "sleep_support",
+          `Nice, a cozy break! Just nudge me when you're ready to wrap up.`
+        ),
+        nextTrigger: "sleep_support",
+      };
+    }
+
+    if (type === "just_woke") {
+      this.markTopicAnswered("late_night", "just_woke");
+      return {
+        ...this._recordState(
+          PERSONALITY_STATES.HAPPY,
+          "sleep_support",
+          `Good morning! Want a slow start, or should we sketch a light plan?`
+        ),
+        nextTrigger: "sleep_support",
+      };
+    }
+
     return this._recordState(
       PERSONALITY_STATES.CURIOUS,
       topicKey,
@@ -265,12 +365,24 @@ class PersonalityEngine {
       );
     }
 
-    // 3. Late-night activity (22:00 - 03:59)
-    if ((hour >= 22 || hour < 4) && ctx.isActiveLateNight) {
+    // 3. Early-morning / late-night contextual check-in (never assumes procrastination,
+    //    acknowledges previous answer instead of repeating the original question).
+    if ((hour >= 22 || hour < 7) && ctx.isActiveLateNight) {
+      if (this.hasAnsweredTopic("late_night")) {
+        const prev = this.getPreviousAnswer("late_night");
+        if (prev === "could_not_sleep") {
+          return this._recordState(
+            PERSONALITY_STATES.CONCERNED,
+            "sleep_followup",
+            `Still waiting on sleep? No pressure — I'm right here if you want quiet company.`
+          );
+        }
+        return null;
+      }
       return this._recordState(
         PERSONALITY_STATES.SLEEPY,
         "late_night",
-        `Still up working? Is this urgent, or can we continue tomorrow?`
+        this._pickFreshLine(DIALOGUE_POOLS.late_night)
       );
     }
 
@@ -282,14 +394,10 @@ class PersonalityEngine {
 
     // 5. Missing timetable
     if (ctx.hasScheduleToday === false && hour >= 7 && hour <= 20) {
-      const line = `We haven't planned today yet. What's the one thing you'd like to get done?`;
-      if (this.lastMessage !== line) {
-        return this._recordState(PERSONALITY_STATES.CURIOUS, "no_timetable", line);
-      }
       return this._recordState(
-        PERSONALITY_STATES.CALM,
+        PERSONALITY_STATES.CURIOUS,
         "no_timetable",
-        `Whenever you're ready, we can sketch a super light plan for today.`
+        this._pickFreshLine(DIALOGUE_POOLS.no_timetable)
       );
     }
 
@@ -298,7 +406,7 @@ class PersonalityEngine {
       return this._recordState(
         PERSONALITY_STATES.CURIOUS,
         "meal_check",
-        `Quick check — have you eaten something decent yet?`
+        this._pickFreshLine(DIALOGUE_POOLS.meal_check)
       );
     }
 
@@ -311,13 +419,12 @@ class PersonalityEngine {
       );
     }
 
-    // 8. Occasional natural playful check-in
-    const candidates = [
-      { state: PERSONALITY_STATES.CURIOUS, topic: "checkin_doing", msg: `Hey! What are you up to right now?` },
-      { state: PERSONALITY_STATES.HAPPY, topic: "checkin_feeling", msg: `How are you feeling so far today?` },
-      { state: PERSONALITY_STATES.CURIOUS, topic: "checkin_help", msg: `Need a tiny nudge, or are you cruising along?` },
-    ];
-    const pick = candidates.find((c) => c.msg !== this.lastMessage) || candidates[0];
+    // 8. Occasional natural playful check-in (skips recently spoken lines)
+    const recent = new Set(Array.isArray(this.recentMessages) ? this.recentMessages : []);
+    const pick =
+      DIALOGUE_POOLS.general_checkin.find((c) => !recent.has(c.msg) && c.msg !== this.lastMessage) ||
+      DIALOGUE_POOLS.general_checkin.find((c) => c.msg !== this.lastMessage) ||
+      DIALOGUE_POOLS.general_checkin[0];
     return this._recordState(pick.state, pick.topic, pick.msg);
   }
 }

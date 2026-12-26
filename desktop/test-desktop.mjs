@@ -797,10 +797,30 @@ test("PersonalityEngine covers all 9 states, playful accountability, adaptive re
   assert(noTt1.personalityState === "curious" && noTt1.message !== noTt2.message, "Must vary wording instead of repeating exact message");
   assert(pe.evaluateInitiative({ hasFreeTime: true, neglectedGoalTitle: "Dance", ignoreCooldown: true }).personalityState === "curious");
 
-  // 5. Explicit stop respects space and suppresses initiative
+  // 5. Semantic repetition prevention & remembering user's answer
+  const pe2 = new PersonalityEngine({ nowFn: () => now, cooldownMs: 60_000, maxFollowUps: 3, stopSpaceMs: 300_000 });
+  const late1 = pe2.evaluateInitiative({ localHour: 6, isActiveLateNight: true, ignoreCooldown: true });
+  assert(late1.personalityState === "sleepy", "Early-morning active check-in should be sleepy");
+  const follow = pe2.reactToResponse("could_not_sleep", { topicKey: "late_night" });
+  assert(follow.nextTrigger === "sleep_support" && follow.message.includes("sleep just refusing"), "Couldn't sleep should trigger empathetic follow-up");
+  const nextLate = pe2.evaluateInitiative({ localHour: 6, isActiveLateNight: true, ignoreCooldown: true });
+  assert(nextLate.message !== late1.message && nextLate.message.includes("Still waiting on sleep"), "Next interaction must acknowledge previous answer, not repeat original question");
+
+  // 6. Explicit stop respects space and suppresses initiative
   pe.reactToResponse("stop");
   assert(pe.isRespectingSpace() === true, "Stop must enter respecting-space mode");
   assert(pe.evaluateInitiative({ hasScheduleToday: false, localHour: 10, ignoreCooldown: true }) === null, "Must stay silent when user asked for space");
+});
+
+test("FloatingManager returnToIdle keeps Nikki visible while dismissing bubble", () => {
+  const fm = new FloatingManager({ baseUrl: "http://localhost:3000", autonomousPresence: true });
+  fm.create();
+  fm.showNudge({ id: "n-idle", trigger: "general_checkin", message: "Hey!" });
+  fm.returnToIdle();
+  assert(fm.presenceState === "VISIBLE", `Expected VISIBLE after returnToIdle, got ${fm.presenceState}`);
+  assert(fm.shouldShow() === true, "Nikki must stay visible after ordinary conversation ends");
+  assert(fm._hasActiveNudge === false, "Bubble nudge flag should clear on returnToIdle");
+  fm.destroy();
 });
 
 test("FloatingManager hides when paused, DND, or fullscreen suppressed", () => {
@@ -929,6 +949,8 @@ test("FloatingManager loads local floating.html and blocks remote navigation", (
     assert(html.includes(label), `floating.html must include contextual action: ${label}`);
   }
   assert(html.includes("CharacterRenderer") && html.includes("char-anim-celebrate"), "floating.html must expose replaceable CharacterRenderer interface");
+  assert(!html.includes("16, 185, 129") && !html.includes("#a7f3d0") && !html.includes("#bae6fd"), "floating.html must not contain old bright green/blue button colors");
+  assert(html.includes("backdrop-filter: blur(18px"), "floating.html must use spatial frosted-glass styling");
 });
 
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {

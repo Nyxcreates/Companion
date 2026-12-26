@@ -1177,9 +1177,33 @@ class FloatingManager {
     this._idleHideTimer = setTimeout(() => {
       this._idleHideTimer = null;
       if (this.isQuitting || this._isDragging || this._interacting || this._manualOverride) return;
-      this.dismissAutonomous();
+      // After an ordinary conversation times out, close the bubble and return to
+      // autonomous IDLE -> WANDERING/RESTING instead of hiding the character window.
+      this.returnToIdle();
     }, delayMs);
     this._idleHideTimer.unref?.();
+  }
+
+  /**
+   * Close the current speech bubble and transition naturally:
+   * INTERACTING -> VISIBLE/IDLE -> WANDERING or RESTING (keeps Nikki visible).
+   */
+  returnToIdle() {
+    this._hasActiveNudge = false;
+    this._interacting = false;
+    this._clearPresenceTimers();
+    if (this.paused || this.dnd) {
+      this._beginExitTo(PRESENCE_STATES.DND);
+      return;
+    }
+    if (this.suppressedByMainWindow || (this.suppressedByFullscreen && !this.allowOverFullscreen)) {
+      this._beginExitTo(PRESENCE_STATES.IDLE_HIDDEN);
+      return;
+    }
+    this._setPresenceState(PRESENCE_STATES.VISIBLE);
+    this.movementEngine?.setInteracting(false);
+    this._pushStateToRenderer();
+    this.onStateChange(this.getState());
   }
 
   setInteracting(active) {
@@ -1415,6 +1439,7 @@ class FloatingManager {
       presenceEdge: this._presenceEdge,
       snoozedUntil: this.snoozedUntil,
       autonomousPresence: this.autonomousPresence,
+      hasActiveNudge: this._hasActiveNudge,
       character: this.movementEngine ? this.movementEngine.getSnapshot() : null,
     };
   }

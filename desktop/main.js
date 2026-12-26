@@ -169,6 +169,7 @@ let personalityEngine = null;
 let localSessionMonitor = null;
 let desktopIdToken = null;
 let desktopPollTimer = null;
+let casualInitiativeTimer = null;
 let desktopPollInFlight = false;
 let desktopPollRetryAfterFlight = false;
 let desktopNotificationStore = null;
@@ -177,6 +178,7 @@ let lastDesktopEvaluateAt = 0;
 let lastTokenRefreshRequestAt = 0;
 const DESKTOP_POLL_INTERVAL_MS = 30_000;
 const DESKTOP_EVALUATE_INTERVAL_MS = 3 * 60_000;
+const CASUAL_INITIATIVE_CHECK_MS = 5 * 60_000;
 const STALE_CONTEXTUAL_MAX_AGE_MS = 2 * 60 * 60_000;
 
 /** Whether the user genuinely chose "Exit Companion" (vs. window close). */
@@ -507,6 +509,51 @@ async function pollDesktopNotifications() {
   }
 }
 
+function runCasualCharacterInitiative() {
+  const fm = floatingManager;
+  if (!fm || !personalityEngine) return false;
+  if (fm.suppressedByMainWindow || fm.paused || fm.dnd || fm._isDragging || fm._interacting) return false;
+  if (fm.suppressedByFullscreen && !fm.allowOverFullscreen) return false;
+  if (personalityEngine.isRespectingSpace() || personalityEngine.isInCooldown()) return false;
+
+  const actCtx = activityMonitor && activityMonitor.enabled ? activityMonitor.getContext() : null;
+  if (actCtx?.category === "meetings") return false;
+
+  const localHour = new Date().getHours();
+  const isActiveLateNight =
+    (localHour >= 22 || localHour < 7) && (!actCtx || actCtx.idleSeconds < 180);
+
+  const decision = personalityEngine.evaluateInitiative({
+    dnd: fm.dnd,
+    paused: fm.paused,
+    inMeeting: actCtx?.category === "meetings",
+    localHour,
+    isActiveLateNight,
+    needsMealCheck: localHour === 13 || localHour === 14 || localHour === 20 || localHour === 21,
+  });
+  if (!decision) return false;
+
+  log("PERSONALITY", "autonomous initiative", {
+    state: decision.personalityState,
+    topic: decision.topic,
+    pose: decision.pose,
+  });
+  if (decision.movementHint === "approach") {
+    fm.movementEngine?.approach?.();
+  }
+  return fm.showNudge({
+    id: `char-${Date.now()}`,
+    trigger: decision.topic === "late_night" ? "late_night" : "general_checkin",
+    message: decision.message,
+    pose: decision.pose,
+    metadata: {
+      localCharacter: true,
+      personalityState: decision.personalityState,
+      topic: decision.topic,
+    },
+  });
+}
+
 function startDesktopNotificationPolling() {
   if (desktopPollTimer) clearInterval(desktopPollTimer);
   autonomousDiag.engineRunning = true;
@@ -514,33 +561,30 @@ function startDesktopNotificationPolling() {
   desktopPollTimer = setInterval(() => void pollDesktopNotifications(), DESKTOP_POLL_INTERVAL_MS);
   desktopPollTimer.unref?.();
 
+  // Production autonomous character loop — runs independently of the 90-minute
+  // backend notification cooldown and requires NO test env variable.
+  if (casualInitiativeTimer) clearInterval(casualInitiativeTimer);
+  casualInitiativeTimer = setInterval(() => void runCasualCharacterInitiative(), CASUAL_INITIATIVE_CHECK_MS);
+  casualInitiativeTimer.unref?.();
+
   // Optional dev-only runtime integration test: schedules an eligible contextual
   // check-in evaluation N ms after launch (e.g. NIKKI_TEST_CHECKIN_DELAY_MS=30000).
   const testDelayMs = Number(process.env.NIKKI_TEST_CHECKIN_DELAY_MS);
-  if (Number.isFinite(testDelayMs) && testDelayMs > 0) {
+  if (!app.isPackaged && Number.isFinite(testDelayMs) && testDelayMs > 0) {
     log("DEV_TEST", `Scheduling contextual check-in test in ${testDelayMs}ms`);
     const devTimer = setTimeout(async () => {
       try {
-        lastDesktopEvaluateAt = 0; // force evaluation through the real decision engine
-        log("DEV_TEST", "Running scheduled contextual check-in test", {
-          engineRunning: autonomousDiag.engineRunning,
-          authReady: Boolean(desktopIdToken),
-        });
-        await pollDesktopNotifications();
-        if (floatingManager && floatingManager.presenceState === "IDLE_HIDDEN") {
-          const testNudge = {
-            id: `dev-checkin-${Date.now()}`,
-            trigger: "general_checkin",
-            message: "Hey! How are you feeling today? Shall we plan the rest of your day together?",
-            pose: "curious",
-            metadata: { devTest: true },
-          };
-          log("DEV_TEST", "Decision engine suppressed live nudge; triggering controlled presence controller check-in", {
-            suppressionReason: autonomousDiag.lastDecisionReason,
-          });
-          autonomousDiag.lastPresenceReceivedAt = new Date().toISOString();
-          floatingManager.showNudge(testNudge);
+        const fm = floatingManager;
+        if (!fm || !personalityEngine || fm.suppressedByMainWindow || fm.paused || fm.dnd || fm._isDragging || fm._interacting || (fm.suppressedByFullscreen && !fm.allowOverFullscreen)) {
+          log("DEV_TEST", "Blocked by current window or interruption settings");
+          return;
         }
+        // Isolated local fixture: exercises personality and presence, not backend scheduling.
+        const fixture = new PersonalityEngine();
+        const decision = fixture.evaluateInitiative({ localHour: 6, isActiveLateNight: true, ignoreCooldown: true });
+        if (!decision) { log("DEV_TEST", "Personality returned no decision"); return; }
+        const shown = fm.showNudge({ id: `dev-personality-${Date.now()}`, trigger: "late_night", message: decision.message, pose: decision.pose, metadata: { localCharacter: true, devTest: true } });
+        log("DEV_TEST", "Local personality fixture result", { shown });
       } catch (err) {
         log("DEV_TEST", "Contextual check-in test error", err);
       }
@@ -844,6 +888,10 @@ app.on("will-quit", () => {
     clearInterval(desktopPollTimer);
     desktopPollTimer = null;
   }
+  if (casualInitiativeTimer) {
+    clearInterval(casualInitiativeTimer);
+    casualInitiativeTimer = null;
+  }
   if (fullscreenDetector) {
     fullscreenDetector.stop();
     fullscreenDetector = null;
@@ -902,6 +950,10 @@ function exitApp() {
   if (desktopPollTimer) {
     clearInterval(desktopPollTimer);
     desktopPollTimer = null;
+  }
+  if (casualInitiativeTimer) {
+    clearInterval(casualInitiativeTimer);
+    casualInitiativeTimer = null;
   }
   if (fullscreenDetector) {
     fullscreenDetector.stop();
@@ -1263,6 +1315,40 @@ function registerIPC() {
       return { ok: true };
     };
 
+    if (meta.localCharacter) {
+      if (action === "talk") return openMainRoute("/dashboard");
+      if (action === "stop") {
+        personalityEngine?.reactToResponse("stop", { topicKey: "space" });
+        floatingManager?.setDndFor?.({ minutes: 60 });
+        return { ok: true };
+      }
+      if (action === "dismiss") {
+        personalityEngine?.reactToResponse("dismiss", { topicKey: String(meta.topic || nudge?.trigger || "general") });
+        floatingManager?.returnToIdle?.();
+        return { ok: true };
+      }
+      if (action === "could_not_sleep") {
+        const reaction = personalityEngine?.reactToResponse("could_not_sleep", { topicKey: "late_night" });
+        return { ok: true, reaction };
+      }
+      if (action === "movie") {
+        const reaction = personalityEngine?.reactToResponse("movie", { topicKey: "late_night" });
+        return { ok: true, reaction };
+      }
+      if (action === "just_woke") {
+        const reaction = personalityEngine?.reactToResponse("just_woke", { topicKey: "late_night" });
+        return { ok: true, reaction };
+      }
+      if (action === "mood_good") {
+        return { ok: true, reaction: { pose: "happy", anim: "happy", message: "Love hearing that! I'll be right here wandering around." } };
+      }
+      if (action === "mood_low") {
+        const reaction = personalityEngine?.reactToResponse("tired", { topicKey: "mood" });
+        return { ok: true, reaction };
+      }
+      return { ok: false, error: "Unsupported local interaction" };
+    }
+
     if (action === "talk") {
       let conversationId = typeof meta.conversationId === "string" ? meta.conversationId : undefined;
       if (!conversationId && nudge) {
@@ -1369,7 +1455,7 @@ function registerIPC() {
         label: String(meta.itemTitle || meta.taskTitle || "that task"),
       });
       if (reaction) log("PERSONALITY", "done reaction", reaction);
-      floatingManager?.dismissAutonomous?.();
+      floatingManager?.returnToIdle?.();
       return { ok: true, reaction };
     }
 
@@ -1408,7 +1494,7 @@ function registerIPC() {
     }
 
     if (action === "replan" || action === "plan_today") {
-      floatingManager?.dismissAutonomous?.();
+      floatingManager?.returnToIdle?.();
       return openMainRoute("/plan?tab=schedule");
     }
 
@@ -1485,7 +1571,7 @@ function registerIPC() {
       personalityEngine?.reactToResponse("dismiss", {
         topicKey: String(meta.uniqueKey || meta.taskId || nudge?.trigger || "general"),
       });
-      floatingManager?.dismissAutonomous?.();
+      floatingManager?.returnToIdle?.();
       return { ok: true };
     }
 

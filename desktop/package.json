@@ -1,7 +1,7 @@
 {
   "name": "companion-desktop",
   "version": "1.0.0",
-  "description": "Companion Desktop — Nikki stays with you in the system tray",
+  "description": "Companion Desktop \u2014 Nikki stays with you in the system tray",
   "main": "main.js",
   "author": "Companion",
   "license": "PRIVATE",
@@ -32,7 +32,10 @@
       "sessionMonitor.js",
       "build/**/*",
       "icons/**/*",
-      "package.json"
+      "package.json",
+      "activityMonitor.js",
+      "movementEngine.js",
+      "personalityEngine.js"
     ],
     "win": {
       "target": [
