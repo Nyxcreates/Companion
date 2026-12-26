@@ -70,38 +70,6 @@
     gap: 8px;
   }
 
-  /* Compact avatar action menu */
-  #menu {
-    display: none;
-    flex-direction: column;
-    gap: 3px;
-    width: 162px;
-    padding: 6px;
-    border-radius: 14px;
-    background: rgba(15, 23, 42, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(12px);
-    color: #f8fafc;
-  }
-
-  #menu.open {
-    display: flex;
-  }
-
-  .menu-btn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    color: #f1f5f9;
-    font-size: 12px;
-    font-weight: 500;
-    text-align: left;
   /* Minimal spatial glass fallback menu */
   #menu {
     display: none;
@@ -351,8 +319,17 @@
     animation: nikki-concerned 2.4s ease-in-out infinite;
   }
 
-  #avatar[data-pose="think"] #nikki-body {
+  #avatar[data-pose="think"] #nikki-body,
+  #avatar[data-pose="thinking"] #nikki-body {
     animation: nikki-think 2.6s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="annoyed"] #nikki-body {
+    animation: nikki-curious 0.65s ease-in-out infinite;
+  }
+
+  #avatar[data-pose="walk"] #nikki-body {
+    animation: nikki-walk 0.55s ease-in-out infinite;
   }
 
   #root.presence-hidden #nikki-body,
@@ -365,18 +342,23 @@
   }
 
   /* Reusable character renderer animation states (decoupled from SVG asset) */
-  #nikki-body.char-facing-left svg { transform: scaleX(-1); }
-  #nikki-body.char-facing-right svg { transform: scaleX(1); }
-  #nikki-body.char-anim-walk { animation: nikki-walk 0.55s ease-in-out infinite; }
-  #nikki-body.char-anim-wave { animation: nikki-wave-body 1.2s ease-in-out infinite; }
-  #nikki-body.char-anim-talk { animation: nikki-speak 0.8s ease-in-out infinite; }
-  #nikki-body.char-anim-think { animation: nikki-think 2.6s ease-in-out infinite; }
-  #nikki-body.char-anim-happy { animation: nikki-bounce 0.9s ease-in-out infinite; }
-  #nikki-body.char-anim-annoyed { animation: nikki-curious 0.65s ease-in-out infinite; }
-  #nikki-body.char-anim-concerned { animation: nikki-concerned 2.4s ease-in-out infinite; }
-  #nikki-body.char-anim-sit { transform: translateY(4px) scaleY(0.95); }
-  #nikki-body.char-anim-sleep { animation: nikki-sleepy 3.5s ease-in-out infinite; }
-  #nikki-body.char-anim-celebrate { animation: nikki-bounce 0.75s ease-in-out infinite; }
+  #avatar #nikki-body.char-facing-left svg { transform: scaleX(-1); }
+  #avatar #nikki-body.char-facing-left .face-sleepy text {
+    transform: scaleX(-1);
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  #avatar #nikki-body.char-facing-right svg { transform: scaleX(1); }
+  #avatar #nikki-body.char-anim-walk { animation: nikki-walk 0.55s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-wave { animation: nikki-wave-body 1.2s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-talk { animation: nikki-speak 0.8s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-think { animation: nikki-think 2.6s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-happy { animation: nikki-bounce 0.9s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-annoyed { animation: nikki-curious 0.65s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-concerned { animation: nikki-concerned 2.4s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-sit { transform: translateY(4px) scaleY(0.95); }
+  #avatar #nikki-body.char-anim-sleep { animation: nikki-sleepy 3.5s ease-in-out infinite; }
+  #avatar #nikki-body.char-anim-celebrate { animation: nikki-bounce 0.75s ease-in-out infinite; }
 
   @keyframes nikki-walk {
     0%, 100% { transform: translateY(0) rotate(-2deg); }
@@ -460,14 +442,18 @@
   #avatar[data-pose="idle"] .face-default,
   #avatar[data-pose="wave"] .face-default,
   #avatar[data-pose="think"] .face-default,
+  #avatar[data-pose="thinking"] .face-default,
   #avatar[data-pose="speaking"] .face-default,
-  #avatar[data-pose="curious"] .face-default { display: inline; }
+  #avatar[data-pose="curious"] .face-default,
+  #avatar[data-pose="walk"] .face-default { display: inline; }
   #avatar[data-pose="wave"] #wave-arm { display: inline; }
-  #avatar[data-pose="think"] #think-hand { display: inline; }
+  #avatar[data-pose="think"] #think-hand,
+  #avatar[data-pose="thinking"] #think-hand { display: inline; }
   #avatar[data-pose="sleepy"] .face-sleepy { display: inline; }
   #avatar[data-pose="happy"] .face-happy,
   #avatar[data-pose="celebrate"] .face-happy { display: inline; }
-  #avatar[data-pose="concerned"] .face-concerned { display: inline; }
+  #avatar[data-pose="concerned"] .face-concerned,
+  #avatar[data-pose="annoyed"] .face-concerned { display: inline; }
 </style>
 </head>
 <body>
@@ -656,7 +642,7 @@
   }
 
   function setPose(pose) {
-    const valid = ["idle", "wave", "happy", "celebrate", "speaking", "think", "concerned", "curious", "sleepy"];
+    const valid = ["idle", "wave", "happy", "celebrate", "speaking", "think", "thinking", "concerned", "annoyed", "curious", "sleepy", "walk"];
     const next = valid.includes(pose) ? pose : "idle";
     avatar.setAttribute("data-pose", next);
   }

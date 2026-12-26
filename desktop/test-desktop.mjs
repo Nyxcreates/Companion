@@ -951,6 +951,11 @@ test("FloatingManager loads local floating.html and blocks remote navigation", (
   assert(html.includes("CharacterRenderer") && html.includes("char-anim-celebrate"), "floating.html must expose replaceable CharacterRenderer interface");
   assert(!html.includes("16, 185, 129") && !html.includes("#a7f3d0") && !html.includes("#bae6fd"), "floating.html must not contain old bright green/blue button colors");
   assert(html.includes("backdrop-filter: blur(18px"), "floating.html must use spatial frosted-glass styling");
+  const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+  assert(styleMatch, "floating.html must have a <style> block");
+  const openBraces = (styleMatch[1].match(/\{/g) || []).length;
+  const closeBraces = (styleMatch[1].match(/\}/g) || []).length;
+  assert(openBraces === closeBraces, `floating.html <style> braces must be balanced (${openBraces} { vs ${closeBraces} })`);
 });
 
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {
