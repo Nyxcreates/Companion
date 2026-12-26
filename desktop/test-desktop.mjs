@@ -676,6 +676,133 @@ test("FloatingManager timed DND persists across restarts and clears expired stat
   fm.destroy();
 });
 
+test("MovementEngine manages all 10 states, respects bounds/drag/blocking, and cleans up timers", () => {
+  const { MovementEngine, MOVEMENT_STATES, CHARACTER_ANIMS } = require("./movementEngine");
+  const expectedStates = [
+    "IDLE", "WANDERING", "WALKING", "APPROACHING", "RESTING",
+    "INTERACTING", "DRAGGING", "ENTERING", "EXITING", "HIDDEN",
+  ];
+  for (const s of expectedStates) {
+    assert(MOVEMENT_STATES[s] === s, `Missing movement state ${s}`);
+    assert(typeof CHARACTER_ANIMS[s] === "string", `Missing animation mapping for ${s}`);
+  }
+
+  let pos = { x: 1200, y: 700 };
+  const wa = { x: 0, y: 0, width: 1536, height: 960 };
+  const seen = [];
+  const eng = new MovementEngine({
+    getPosition: () => pos,
+    setPosition: (x, y) => { pos = { x, y }; },
+    getSize: () => ({ width: 112, height: 112 }),
+    getWorkArea: () => wa,
+    onStateChange: (snap) => seen.push(snap.movementState),
+    minPauseMs: 60_000,
+    maxPauseMs: 60_000,
+    stepMs: 10,
+    randomFn: () => 0.2,
+  });
+
+  // Blocked by default -> HIDDEN
+  assert(eng.state === "HIDDEN", "Should start HIDDEN");
+  assert(eng.wanderOnce() === false, "Blocked engine must not wander");
+
+  // Unblock -> IDLE
+  eng.setBlocked(false);
+  assert(eng.state === "IDLE", "Unblocked engine should enter IDLE");
+
+  // Presence states sync cleanly
+  eng.setPresenceState("ENTERING");
+  assert(eng.state === "ENTERING", "Should sync ENTERING");
+  eng.setPresenceState("EXITING");
+  assert(eng.state === "EXITING", "Should sync EXITING");
+  eng.setPresenceState("VISIBLE");
+  assert(eng.state === "IDLE", "Should return to IDLE when VISIBLE");
+
+  // Walk & approach
+  assert(eng.walkTo(2000, -500, 300) === true, "walkTo should start movement");
+  assert(eng.state === "WALKING", "Should be WALKING");
+  assert(eng._moveTarget.x <= wa.width - 112 && eng._moveTarget.y >= 12, "Target must clamp inside workArea");
+
+  // Drag stops autonomous movement immediately
+  eng.beginDrag();
+  assert(eng.state === "DRAGGING", "Should enter DRAGGING");
+  assert(eng._moveTimer === null, "Drag must stop active move timer immediately");
+  eng.endDrag();
+  assert(eng.state === "IDLE", "Should return to IDLE after drag");
+
+  // Approach & restAtEdge
+  assert(eng.approach({ x: 1300, y: 780 }) === true, "approach should start");
+  assert(eng.state === "APPROACHING", "Should be APPROACHING");
+  assert(eng.restAtEdge() === true, "restAtEdge should start");
+  assert(eng.state === "WALKING", "restAtEdge walks to edge");
+
+  // Interacting stops movement
+  eng.setInteracting(true);
+  assert(eng.state === "INTERACTING", "Should enter INTERACTING");
+  assert(eng._moveTimer === null, "Interacting must stop move timer");
+  eng.setInteracting(false);
+  assert(eng.state === "IDLE", "Should return to IDLE after interaction");
+
+  // Blocking hides & clears timers
+  eng.setBlocked(true);
+  assert(eng.state === "HIDDEN", "Blocking should enter HIDDEN");
+  assert(eng._moveTimer === null && eng._scheduleTimer === null, "Blocking must clear timers");
+
+  eng.destroy();
+  assert(eng.destroyed === true && eng.state === "HIDDEN", "destroy() must mark destroyed and clear state");
+});
+
+test("PersonalityEngine covers all 9 states, playful accountability, adaptive reactions, and initiative", () => {
+  const { PersonalityEngine, PERSONALITY_STATES, STATE_EXPRESSIONS } = require("./personalityEngine");
+  const expected = [
+    "curious", "happy", "playfully_annoyed", "concerned",
+    "excited", "sleepy", "proud", "thinking", "calm",
+  ];
+  for (const s of expected) {
+    assert(Object.values(PERSONALITY_STATES).includes(s), `Missing personality state ${s}`);
+    assert(STATE_EXPRESSIONS[s]?.pose && STATE_EXPRESSIONS[s]?.anim, `Missing expression for ${s}`);
+  }
+
+  let now = 1_000_000;
+  const pe = new PersonalityEngine({ nowFn: () => now, cooldownMs: 60_000, maxFollowUps: 3, stopSpaceMs: 300_000 });
+
+  // 1. Escalating playful accountability on repeated postponement
+  const first = pe.buildAccountabilityLine("website", "your website");
+  assert(first.personalityState === "curious" && first.message.includes("15 minutes"), "1st reminder should be curious");
+  const snz1 = pe.reactToResponse("snooze", { topicKey: "website", label: "your website" });
+  assert(snz1.message.includes("coming back"), "1st snooze should stay playful");
+  const snz2 = pe.reactToResponse("snooze", { topicKey: "website", label: "your website" });
+  assert(snz2.personalityState === "playfully_annoyed" && snz2.message.includes("AHEM"), "Repeated snooze should trigger playful annoyance");
+
+  // 2. Follow-up limit respected after maxFollowUps
+  pe.reactToResponse("snooze", { topicKey: "website", label: "your website" });
+  assert(pe.buildAccountabilityLine("website", "your website") === null, "Must stop after maxFollowUps");
+
+  // 3. Different explanations produce distinct adaptive reactions
+  assert(pe.reactToResponse("done", { topicKey: "website", label: "your website" }).personalityState === "proud");
+  assert(pe.getPostponeCount("website") === 0, "Completion must reset postponement counter");
+  assert(pe.reactToResponse("tired").personalityState === "concerned");
+  assert(pe.reactToResponse("stuck", { label: "CSS" }).personalityState === "thinking");
+  assert(pe.reactToResponse("not_in_mood").personalityState === "calm");
+
+  // 4. Independent initiative across scenarios
+  now += 120_000;
+  assert(pe.evaluateInitiative({ taskJustCompleted: true, ignoreCooldown: true }).personalityState === "proud");
+  assert(pe.evaluateInitiative({ goalProgressMade: true, goalTitle: "AI project", ignoreCooldown: true }).personalityState === "excited");
+  assert(pe.evaluateInitiative({ lowMood: true, ignoreCooldown: true }).personalityState === "concerned");
+  assert(pe.evaluateInitiative({ localHour: 23, isActiveLateNight: true, ignoreCooldown: true }).personalityState === "sleepy");
+  assert(pe.evaluateInitiative({ missedItemTitle: "DSA", ignoreCooldown: true }).personalityState === "thinking");
+  const noTt1 = pe.evaluateInitiative({ hasScheduleToday: false, localHour: 10, ignoreCooldown: true });
+  const noTt2 = pe.evaluateInitiative({ hasScheduleToday: false, localHour: 10, ignoreCooldown: true });
+  assert(noTt1.personalityState === "curious" && noTt1.message !== noTt2.message, "Must vary wording instead of repeating exact message");
+  assert(pe.evaluateInitiative({ hasFreeTime: true, neglectedGoalTitle: "Dance", ignoreCooldown: true }).personalityState === "curious");
+
+  // 5. Explicit stop respects space and suppresses initiative
+  pe.reactToResponse("stop");
+  assert(pe.isRespectingSpace() === true, "Stop must enter respecting-space mode");
+  assert(pe.evaluateInitiative({ hasScheduleToday: false, localHour: 10, ignoreCooldown: true }) === null, "Must stay silent when user asked for space");
+});
+
 test("FloatingManager hides when paused, DND, or fullscreen suppressed", () => {
   const fm = new FloatingManager({ baseUrl: "http://localhost:3000" });
   fm.create();
@@ -793,7 +920,15 @@ test("FloatingManager loads local floating.html and blocks remote navigation", (
   assert(floating.includes('loadFile(floatingHtmlPath)'), "FloatingManager must load local floating.html");
   assert(!floating.includes('/desktop/floating'), "FloatingManager must never load remote /desktop/floating URL");
   assert(floating.includes('will-navigate'), "FloatingManager must block navigation to remote pages");
-  assert(html.includes('Talk to Nikki') && html.includes('Doing Now') && html.includes('Snooze 10 min') && html.includes('Snooze 25 min') && html.includes('Dismiss'), "floating.html must render all required reminder actions");
+  for (const label of [
+    "Doing Now", "Already Done", "I'm Stuck", "Give Me 10 Min",
+    "It's Urgent", "Continue Tomorrow", "Help Me Finish",
+    "I'm Good", "Not Great", "Talk to Nikki", "I Need Space",
+    "Plan Today", "Help Me Replan", "Later",
+  ]) {
+    assert(html.includes(label), `floating.html must include contextual action: ${label}`);
+  }
+  assert(html.includes("CharacterRenderer") && html.includes("char-anim-celebrate"), "floating.html must expose replaceable CharacterRenderer interface");
 });
 
 test("Floating avatar wires manual dragging and keeps click-through disabled", () => {

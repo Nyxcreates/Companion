@@ -15,6 +15,7 @@
 
 const { BrowserWindow, screen, session } = require("electron");
 const path = require("path");
+const { MovementEngine, MOVEMENT_STATES, CHARACTER_ANIMS } = require("./movementEngine");
 
 const DEFAULT_WIDTH = 112;
 const DEFAULT_HEIGHT = 112;
@@ -265,6 +266,32 @@ class FloatingManager {
     this._idleHideTimer = null;
     this._snoozeTimer = null;
     this._presenceEdge = "right";
+
+    // Decoupled desktop character movement engine (Phase 1)
+    this.movementEngine = new MovementEngine({
+      getPosition: () => {
+        if (!this.window || this.window.isDestroyed()) return null;
+        const [x, y] = this.window.getPosition();
+        return { x, y };
+      },
+      setPosition: (x, y) => {
+        if (!this.window || this.window.isDestroyed() || this._isDragging) return;
+        this.window.setPosition(x, y);
+      },
+      getSize: () => ({ width: this._targetSize.width, height: this._targetSize.height }),
+      getWorkArea: (pt) => {
+        const display = screen.getDisplayNearestPoint(pt);
+        return display ? display.workArea : screen.getPrimaryDisplay().workArea;
+      },
+      onStateChange: (snapshot) => {
+        if (this.window && !this.window.isDestroyed()) {
+          this.window.webContents.send("companion:character-state", snapshot);
+        }
+        if (IS_NIKKI_DEBUG) {
+          console.log(`[Character] ${snapshot.movementState} anim=${snapshot.anim} facing=${snapshot.facing}`);
+        }
+      },
+    });
   }
 
   /**
@@ -648,6 +675,7 @@ class FloatingManager {
 
   beginMove() {
     this._isDragging = true;
+    this.movementEngine?.beginDrag();
     if (this.presenceState === PRESENCE_STATES.VISIBLE || this.presenceState === PRESENCE_STATES.ENTERING) {
       this._setPresenceState(PRESENCE_STATES.INTERACTING);
     }
@@ -707,6 +735,7 @@ class FloatingManager {
       this.window.setPosition(snapped.x, snapped.y);
     }
     this._savePosition(snapped.x, snapped.y, display.id);
+    this.movementEngine?.endDrag();
     if (this.presenceState === PRESENCE_STATES.INTERACTING && !this._interacting) {
       this._setPresenceState(PRESENCE_STATES.VISIBLE);
       if (this.autonomousPresence && !this._manualOverride) {
@@ -1114,7 +1143,21 @@ class FloatingManager {
         console.log(`[Floating] presence -> ${nextState} (edge=${this._presenceEdge})`);
       }
     }
+    this._syncMovementEligibility();
+    this.movementEngine?.setPresenceState(this.presenceState);
     this._pushPresenceToRenderer();
+  }
+
+  _syncMovementEligibility() {
+    if (!this.movementEngine) return;
+    const blocked =
+      this.isQuitting ||
+      !this.visible ||
+      this.paused ||
+      this.dnd ||
+      this.suppressedByMainWindow ||
+      (this.suppressedByFullscreen && !this.allowOverFullscreen);
+    this.movementEngine.setBlocked(blocked);
   }
 
   _pushPresenceToRenderer() {
@@ -1142,6 +1185,7 @@ class FloatingManager {
   setInteracting(active) {
     const next = Boolean(active);
     this._interacting = next;
+    this.movementEngine?.setInteracting(next);
     if (next) {
       this._clearIdleHideTimer();
       if (
@@ -1266,6 +1310,7 @@ class FloatingManager {
       this._intentionalHide = true;
       this.window.hide();
     }
+    this._syncMovementEligibility();
   }
 
   _pushStateToRenderer() {
@@ -1370,11 +1415,13 @@ class FloatingManager {
       presenceEdge: this._presenceEdge,
       snoozedUntil: this.snoozedUntil,
       autonomousPresence: this.autonomousPresence,
+      character: this.movementEngine ? this.movementEngine.getSnapshot() : null,
     };
   }
 
   destroy() {
     this.isQuitting = true;
+    this.movementEngine?.destroy();
     this._clearPresenceTimers();
     this._clearSnoozeTimer();
     this._clearDndTimer();
@@ -1414,6 +1461,8 @@ class FloatingManager {
 module.exports = {
   FloatingManager,
   PRESENCE_STATES,
+  MOVEMENT_STATES,
+  CHARACTER_ANIMS,
   clampPositionToWorkArea,
   DEFAULT_WIDTH,
   DEFAULT_HEIGHT,

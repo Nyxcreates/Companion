@@ -225,6 +225,13 @@ contextBridge.exposeInMainWorld("companionDesktop", {
     ipcRenderer.send("companion:floating-displayed", payload || {});
   },
 
+  /** Listen for decoupled character movement/animation updates (idle, walk, wave, sit, sleep, react, celebrate). */
+  onCharacterState: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("companion:character-state", handler);
+    return () => ipcRenderer.removeListener("companion:character-state", handler);
+  },
+
   /**
    * Listen for local powerMonitor long-session triggers (opt-in, off by default).
    * @param {(payload: { activeMinutes: number }) => void} callback

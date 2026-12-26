@@ -43,6 +43,7 @@ const { FloatingManager } = require("./floating");
 const { FullscreenDetector } = require("./fullscreen");
 const { LocalSessionMonitor } = require("./sessionMonitor");
 const { ActivityMonitor } = require("./activityMonitor");
+const { PersonalityEngine } = require("./personalityEngine");
 
 // Packaged builds do not have a console. Keep a small diagnostic log in userData.
 const fs = require("fs");
@@ -161,6 +162,8 @@ let floatingManager = null;
 let fullscreenDetector = null;
 /** @type {ActivityMonitor | null} */
 let activityMonitor = null;
+/** @type {PersonalityEngine | null} */
+let personalityEngine = null;
 
 /** @type {LocalSessionMonitor | null} */
 let localSessionMonitor = null;
@@ -713,6 +716,9 @@ app.whenReady().then(async () => {
   if (activityMonitor.enabled) {
     activityMonitor.start();
   }
+
+  // Independent personality & behaviour layer (Phase 2) — shares existing store.
+  personalityEngine = new PersonalityEngine({ store: floatingManager.store });
 
   // Set up system tray
   desktopNotificationStore = createDesktopNotificationStore();
@@ -1335,7 +1341,12 @@ function registerIPC() {
         if (key) releaseDesktopNotificationKey(String(key));
       }
       floatingManager?.snoozeFor?.(snoozeMins);
-      return { ok: true };
+      const reaction = personalityEngine?.reactToResponse("snooze", {
+        topicKey: String(meta.uniqueKey || meta.taskId || nudge?.trigger || "general"),
+        label: String(meta.itemTitle || meta.taskTitle || "that task"),
+      });
+      if (reaction) log("PERSONALITY", "snooze reaction", reaction);
+      return { ok: true, reaction };
     }
 
     if (action === "done") {
@@ -1353,8 +1364,13 @@ function registerIPC() {
         });
         if (!res.ok) return { ok: false, error: `Mark done failed (HTTP ${res.status})` };
       }
+      const reaction = personalityEngine?.reactToResponse("done", {
+        topicKey: String(meta.uniqueKey || meta.taskId || nudge?.trigger || "general"),
+        label: String(meta.itemTitle || meta.taskTitle || "that task"),
+      });
+      if (reaction) log("PERSONALITY", "done reaction", reaction);
       floatingManager?.dismissAutonomous?.();
-      return { ok: true };
+      return { ok: true, reaction };
     }
 
     if (action === "continue_tomorrow") {
@@ -1391,9 +1407,55 @@ function registerIPC() {
       );
     }
 
-    if (action === "replan") {
+    if (action === "replan" || action === "plan_today") {
       floatingManager?.dismissAutonomous?.();
       return openMainRoute("/plan?tab=schedule");
+    }
+
+    if (action === "stuck") {
+      const reaction = personalityEngine?.reactToResponse("stuck", {
+        topicKey: String(meta.uniqueKey || meta.taskId || nudge?.trigger || "general"),
+        label: String(meta.itemTitle || meta.taskTitle || "that task"),
+      });
+      if (reaction) log("PERSONALITY", "stuck reaction", reaction);
+      return { ok: true, reaction };
+    }
+
+    if (action === "urgent") {
+      const reaction = {
+        personalityState: "thinking",
+        pose: "think",
+        anim: "think",
+        message: "Okay, I'll stay quiet while you finish this up. Don't forget a sip of water!",
+      };
+      floatingManager?.setDndFor?.({ minutes: 45 });
+      return { ok: true, reaction };
+    }
+
+    if (action === "mood_good") {
+      const reaction = {
+        personalityState: "happy",
+        pose: "happy",
+        anim: "happy",
+        message: "Love hearing that! Let me know if you want to tackle anything together.",
+      };
+      return { ok: true, reaction };
+    }
+
+    if (action === "mood_low") {
+      const reaction = personalityEngine?.reactToResponse("tired", { topicKey: "mood" }) || {
+        personalityState: "concerned",
+        pose: "concerned",
+        anim: "concerned",
+        message: "I'm here if you want to talk, or we can keep today super light.",
+      };
+      return { ok: true, reaction };
+    }
+
+    if (action === "stop") {
+      const reaction = personalityEngine?.reactToResponse("stop", { topicKey: "space" });
+      floatingManager?.setDndFor?.({ minutes: 60 });
+      return { ok: true, reaction };
     }
 
     if (action === "dnd") {
@@ -1420,6 +1482,9 @@ function registerIPC() {
           }),
         }).catch(() => {});
       }
+      personalityEngine?.reactToResponse("dismiss", {
+        topicKey: String(meta.uniqueKey || meta.taskId || nudge?.trigger || "general"),
+      });
       floatingManager?.dismissAutonomous?.();
       return { ok: true };
     }
